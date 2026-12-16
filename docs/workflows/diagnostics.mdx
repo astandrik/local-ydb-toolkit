@@ -4,21 +4,35 @@ description: "Collect local YDB runtime, tenant, health, and log evidence withou
 ---
 
 Start broad and read-only. A failed inventory is not evidence that the host is
-empty.
+empty. The examples below show the `params` for separate MCP `tools/call`
+requests using the [local profile](/get-started/configure).
 
 <Steps>
   <Step title="Check prerequisites">
     Call `local_ydb_check_prerequisites` without `confirm`. Inspect Docker CLI
     availability, daemon reachability, required helper commands, and referenced
     auth files separately.
+
+    ```json
+    { "name": "local_ydb_check_prerequisites", "arguments": { "profile": "local" } }
+    ```
   </Step>
   <Step title="Capture the status report">
     Call `local_ydb_status_report`. It collects Docker inventory, auth posture,
     tenant reachability, dynamic-node registration, and YDB health context.
+
+    ```json
+    { "name": "local_ydb_status_report", "arguments": { "profile": "local" } }
+    ```
   </Step>
   <Step title="Read the official healthcheck">
     Call `local_ydb_healthcheck`. Use `noCache: true` only when you need a fresh
-    server-side self-check.
+    server-side self-check. Check `optionResolution.effective` and `warnings`
+    before treating the result as fresh.
+
+    ```json
+    { "name": "local_ydb_healthcheck", "arguments": { "profile": "local" } }
+    ```
   </Step>
   <Step title="Route the next read-only check">
     Use the issue type to choose storage placement, node state, scheme metadata,

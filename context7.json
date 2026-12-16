@@ -1,0 +1,11 @@
+{
+  "$schema": "https://context7.com/schema/context7.json",
+  "projectTitle": "local-ydb-toolkit",
+  "description": "Operate Docker-based local YDB deployments with the local-ydb skill, the @astandrik/local-ydb-mcp stdio server, and the setup-local-ydb GitHub Action. Inspect deployment health and review plans before applying changes.",
+  "folders": [
+    "docs/get-started",
+    "docs/workflows",
+    "docs/reference",
+    "skills/local-ydb"
+  ]
+}
