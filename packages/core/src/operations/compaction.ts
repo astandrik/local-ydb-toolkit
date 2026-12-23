@@ -3,7 +3,7 @@ import { z } from "zod";
 import { healthcheck } from "./checks.js";
 import { ydbRootCli } from "./commands.js";
 import { runMutating } from "./execution.js";
-import { acknowledged, compactionSpec, estimateReclaimableBytes, readVDiskState } from "./vdisk-monitor.js";
+import { acknowledged, compactionSpec, estimateReclaimableBytes, inspectVDiskContainer, readVDiskState } from "./vdisk-monitor.js";
 import type { MutatingOptions, OperationPlan, ToolkitContext } from "./types.js";
 
 export interface CompactVDiskOptions extends MutatingOptions {
@@ -31,15 +31,19 @@ export interface CompactVDiskResponse extends OperationPlan {
 }
 
 const id = z.number().int().positive().max(0xffff_ffff);
+// Preserve Uint64 identifiers across the CLI JSON boundary, including values above 2^53.
+const id64 = z.string().refine(value => /^[1-9]\d{0,19}$/.test(value) && BigInt(value) < (1n << 64n));
 const bytes = z.number().int().nonnegative();
 const groupSchema = z.object({
-  Generation: id, BoxId: id, StoragePoolId: id, AllocatedSize: bytes,
+  Generation: id, BoxId: id64, StoragePoolId: id64, AllocatedSize: bytes,
   ErasureSpecies: z.literal("none"), OperatingStatus: z.literal("FULL"), ExpectedStatus: z.literal("FULL"),
 });
 const slotSchema = z.object({
   NodeId: id, PDiskId: id, VSlotId: id, GroupGeneration: id, Status: z.literal("READY"),
 });
-const diskSchema = z.object({ Status: z.literal("ACTIVE"), AvailableSize: bytes.positive() });
+const diskSchema = z.object({
+  Guid: id64, Status: z.literal("ACTIVE"), DecommitStatus: z.literal("DECOMMIT_NONE"), AvailableSize: bytes.positive(),
+});
 
 async function readOne<T>(ctx: ToolkitContext, view: string, fields: string, filter: string, schema: z.ZodType<T>): Promise<T> {
   const sql = `SELECT ${fields} FROM \`.sys/${view}\` WHERE ${filter} LIMIT 2;`;
@@ -59,7 +63,8 @@ async function readOne<T>(ctx: ToolkitContext, view: string, fields: string, fil
 
 async function resolveTarget(ctx: ToolkitContext, groupId: number) {
   const group = await readOne(ctx, "ds_groups",
-    "Generation, BoxId, StoragePoolId, ErasureSpecies, OperatingStatus, ExpectedStatus, AllocatedSize",
+    "Generation, CAST(BoxId AS String) AS BoxId, CAST(StoragePoolId AS String) AS StoragePoolId, " +
+    "ErasureSpecies, OperatingStatus, ExpectedStatus, AllocatedSize",
     `GroupId = ${groupId}u`, groupSchema);
   const poolName = `${ctx.profile.tenantPath}:${ctx.profile.storagePoolKind}`;
   await readOne(ctx, "ds_storage_pools", "Name",
@@ -68,57 +73,71 @@ async function resolveTarget(ctx: ToolkitContext, groupId: number) {
   const slot = await readOne(ctx, "ds_vslots", "NodeId, PDiskId, VSlotId, GroupGeneration, Status",
     `GroupId = ${groupId}u`, slotSchema);
   if (slot.GroupGeneration !== group.Generation) throw new Error("VDisk generation changed during discovery.");
-  const disk = await readOne(ctx, "ds_pdisks", "Status, AvailableSize",
+  const disk = await readOne(ctx, "ds_pdisks", "CAST(Guid AS String) AS Guid, Status, DecommitStatus, AvailableSize",
     `NodeId = ${slot.NodeId}u AND PDiskId = ${slot.PDiskId}u`, diskSchema);
   const target = {
     groupId, generation: group.Generation, nodeId: slot.NodeId, pdiskId: slot.PDiskId,
     vslotId: slot.VSlotId, poolName,
   };
-  return { target, groupAllocatedBytes: group.AllocatedSize, pdiskAvailableBytes: disk.AvailableSize };
+  return { target, pdiskGuid: disk.Guid, groupAllocatedBytes: group.AllocatedSize, pdiskAvailableBytes: disk.AvailableSize };
 }
 
 // Serialize the check/submit window inside this MCP process. Other clients still need coordination.
 const inFlight = new Set<string>();
+const pendingInspections = new Set<Set<string>>();
 
 export async function compactVDisk(
   ctx: ToolkitContext,
   options: CompactVDiskOptions,
 ): Promise<CompactVDiskResponse> {
-  const { mode, ssh, staticContainer } = ctx.profile;
-  const key = JSON.stringify([mode, ssh?.host, ssh?.port, staticContainer]);
-  if (inFlight.has(key)) throw new Error("Another VDisk check or submission is in flight on this target.");
-  inFlight.add(key);
+  const input = { ...options, groupId: id.parse(options.groupId) };
+  if (input.confirm === true && !/^[0-9a-f]{64}$/.test(input.planId ?? "")) {
+    throw new Error("Provide the reviewed planId with confirm=true.");
+  }
+  input.signal?.throwIfAborted();
+  // A concurrent call can finish before Docker resolves this profile's container ID.
+  const completedDuringInspect = new Set<string>();
+  pendingInspections.add(completedDuringInspect);
+  let container;
   try {
-    return await checkAndSubmit(ctx, options);
+    container = await inspectVDiskContainer(ctx, input.signal);
   } finally {
-    inFlight.delete(key);
+    pendingInspections.delete(completedDuringInspect);
+  }
+  if (inFlight.has(container.id) || completedDuringInspect.has(container.id)) {
+    throw new Error("Another VDisk check or submission is in flight on this target.");
+  }
+  inFlight.add(container.id);
+  try {
+    return await checkAndSubmit(ctx, input, container);
+  } finally {
+    inFlight.delete(container.id);
+    for (const pending of pendingInspections) pending.add(container.id);
   }
 }
 
 async function checkAndSubmit(
   ctx: ToolkitContext,
   options: CompactVDiskOptions,
+  container: { id: string; base: URL },
 ): Promise<CompactVDiskResponse> {
-  const groupId = id.parse(options.groupId);
+  const { groupId } = options;
   const confirmed = options.confirm === true;
-  if (confirmed && !/^[0-9a-f]{64}$/.test(options.planId ?? "")) {
-    throw new Error("Provide the reviewed planId with confirm=true.");
-  }
   options.signal?.throwIfAborted();
   const health = await healthcheck(ctx, { noCache: true, timeoutMs: 15_000 });
   if (!health.ok || !health.healthy || health.compatibilityFallback) {
     throw new Error("VDisk compaction requires a fresh GOOD healthcheck.");
   }
   options.signal?.throwIfAborted();
-  const placement = await resolveTarget(ctx, groupId);
+  const { pdiskGuid, ...placement } = await resolveTarget(ctx, groupId);
   const { target } = placement;
   const snapshot = { ...placement, estimatedReclaimableBytes: await estimateReclaimableBytes(ctx, target) };
   const { profile } = ctx;
-  const monitor = await readVDiskState(ctx, target);
+  const monitor = await readVDiskState(ctx, target, pdiskGuid, container.base);
   // Only identity belongs in the plan ID. Byte counters change during normal writes.
   const planId = createHash("sha256").update(JSON.stringify([
     "FULL", "LogoBlobs", profile.name, profile.mode, profile.ssh?.host, profile.ssh?.port,
-    profile.staticContainer, profile.monitoringBaseUrl, target, monitor.incarnation,
+    profile.staticContainer, container.id, profile.monitoringBaseUrl, target, pdiskGuid, monitor.incarnation,
   ])).digest("hex");
   const plan: OperationPlan = {
     risk: "high",

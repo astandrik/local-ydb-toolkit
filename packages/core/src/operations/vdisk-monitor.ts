@@ -13,6 +13,28 @@ function monitorBase(ctx: ToolkitContext): URL {
   return base;
 }
 
+const containerSchema = z.object({
+  id: z.string().regex(/^[a-f0-9]{64}$/),
+  bindings: z.tuple([z.object({ HostIp: z.literal("127.0.0.1"), HostPort: z.string().regex(/^[1-9]\d{0,4}$/) })]),
+});
+
+export async function inspectVDiskContainer(ctx: ToolkitContext, signal?: AbortSignal) {
+  const format = '{"id":{{json .Id}},"bindings":{{json (index .NetworkSettings.Ports "8765/tcp")}}}';
+  try {
+    const result = await ctx.client.run(ctx.client.docker(
+      ["inspect", "--type", "container", "--format", format, "--", ctx.profile.staticContainer],
+      { description: "Inspect static container monitoring binding", signal },
+    ));
+    if (result.ok && !result.timedOut) {
+      const { id, bindings } = containerSchema.parse(JSON.parse(result.stdout));
+      return { id, base: new URL(`http://127.0.0.1:${bindings[0].HostPort}`) };
+    }
+  } catch {
+    // Do not surface Docker or SSH diagnostics.
+  }
+  throw new Error("Cannot verify the static container's loopback monitoring binding for VDisk compaction.");
+}
+
 function actorPath(target: Target): string {
   const pad = (id: number) => String(id).padStart(9, "0");
   return `/node/${target.nodeId}/actors/vdisks/vdisk${pad(target.pdiskId)}_${pad(target.vslotId)}?type=dbmainpage&dbname=LogoBlobs`;
@@ -20,8 +42,7 @@ function actorPath(target: Target): string {
 
 // This endpoint mutates on GET. Disable curlrc, retries, globbing, proxies and redirects.
 // Keep credentials on the selected host, off the command line and out of tool results.
-function monitoringSpec(ctx: ToolkitContext, path: string, submit = false): CommandSpec {
-  const base = monitorBase(ctx);
+function monitoringSpec(ctx: ToolkitContext, path: string, submit = false, base = monitorBase(ctx)): CommandSpec {
   const { rootPasswordFile, rootUser } = ctx.profile;
   const url = base.href.replace(/\/$/, "") + path;
   const script = [
@@ -50,8 +71,8 @@ function monitoringSpec(ctx: ToolkitContext, path: string, submit = false): Comm
   });
 }
 
-async function request(ctx: ToolkitContext, path: string): Promise<string> {
-  const result = await ctx.client.run(monitoringSpec(ctx, path));
+async function request(ctx: ToolkitContext, path: string, base?: URL): Promise<string> {
+  const result = await ctx.client.run(monitoringSpec(ctx, path, false, base));
   if (!result.ok || result.timedOut) throw new Error("VDisk monitoring request failed.");
   if (!result.stdout.endsWith("\n200")) throw new Error("Unexpected VDisk monitoring status.");
   return result.stdout.slice(0, -4);
@@ -89,17 +110,27 @@ const whiteboard = z.object({
   }).passthrough()),
 });
 
-export async function readVDiskState(ctx: ToolkitContext, target: Target) {
+async function readVDiskInstance(ctx: ToolkitContext, target: Target, pdiskGuid: string, base: URL) {
+  const raw = await request(ctx, `/viewer/json/vdiskinfo?node_id=${target.nodeId}&enums=true&ui64=false`, base);
+  const { VDiskStateInfo } = whiteboard.parse(JSON.parse(raw));
+  const matches = VDiskStateInfo.filter(disk => disk.VDiskId.GroupID === target.groupId);
+  const disk = matches[0];
+  if (matches.length !== 1 || disk.Guid !== pdiskGuid || disk.VDiskId.GroupGeneration !== target.generation ||
+      disk.NodeId !== target.nodeId || disk.PDiskId !== target.pdiskId || disk.VDiskSlotId !== target.vslotId ||
+      disk.StoragePoolName !== target.poolName || disk.VDiskState !== "OK" || disk.DiskSpace !== "Green" ||
+      disk.Replicated !== true || disk.DonorMode || disk.HasUnreadableBlobs ||
+      typeof disk.InstanceGuid !== "string" || !/^[1-9][0-9]*$/.test(disk.InstanceGuid)) {
+    throw new Error();
+  }
+  return disk.InstanceGuid;
+}
+
+export async function readVDiskState(ctx: ToolkitContext, target: Target, pdiskGuid: string, direct: URL) {
   try {
-    const raw = await request(ctx, `/viewer/json/vdiskinfo?node_id=${target.nodeId}&enums=true&ui64=false`);
-    const { VDiskStateInfo } = whiteboard.parse(JSON.parse(raw));
-    const matches = VDiskStateInfo.filter(disk => disk.VDiskId.GroupID === target.groupId);
-    const disk = matches[0];
-    if (matches.length !== 1 || disk.VDiskId.GroupGeneration !== target.generation ||
-        disk.NodeId !== target.nodeId || disk.PDiskId !== target.pdiskId || disk.VDiskSlotId !== target.vslotId ||
-        disk.StoragePoolName !== target.poolName || disk.VDiskState !== "OK" || disk.DiskSpace !== "Green" ||
-        disk.Replicated !== true || disk.DonorMode || disk.HasUnreadableBlobs ||
-        typeof disk.InstanceGuid !== "string" || !/^[1-9][0-9]*$/.test(disk.InstanceGuid)) {
+    const base = monitorBase(ctx);
+    const incarnation = await readVDiskInstance(ctx, target, pdiskGuid, direct);
+    // Different local-ydb stacks can reuse PDisk GUIDs. A proxy must reach this exact actor.
+    if (base.href !== direct.href && await readVDiskInstance(ctx, target, pdiskGuid, base) !== incarnation) {
       throw new Error();
     }
 
@@ -107,7 +138,7 @@ export async function readVDiskState(ctx: ToolkitContext, target: Target) {
     const text = page.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
     const match = /Database Full Compaction State (No compaction|In progress) Commit Wait Queue (\d+) Requests in progress (\d+)/.exec(text);
     if (!match || !page.includes("dbname=LogoBlobs&action=compact")) throw new Error();
-    return { incarnation: disk.InstanceGuid, busy: match[1] !== "No compaction" || match[2] !== "0" || match[3] !== "0" };
+    return { incarnation, busy: match[1] !== "No compaction" || match[2] !== "0" || match[3] !== "0" };
   } catch {
     throw new Error("Cannot verify a healthy matching VDisk and its LogoBlobs compaction state.");
   }

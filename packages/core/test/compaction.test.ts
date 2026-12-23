@@ -10,6 +10,7 @@ import {
 
 const groupId = 2147483661;
 const pool = "/local/demo:hdd";
+const pdiskGuid = "11122233344455566677";
 const base = "http://127.0.0.1:8765";
 const actor = "/node/1/actors/vdisks/vdisk000000002_000001010?type=dbmainpage&dbname=LogoBlobs";
 const idle = "<div>Database Full Compaction</div><table><tr><td>State</td><td><span>No compaction</span></td></tr>" +
@@ -19,16 +20,19 @@ const idle = "<div>Database Full Compaction</div><table><tr><td>State</td><td><s
 class Fixture extends ShellCommandExecutor {
   calls: string[] = [];
   health = "GOOD";
+  containerId = "a".repeat(64);
+  directInstance?: string;
+  inspectDelay?: Promise<unknown>;
   rows = {
-    ds_groups: { Generation: 3, BoxId: 1, StoragePoolId: 2, AllocatedSize: 5000000000,
+    ds_groups: { Generation: 3, BoxId: "1", StoragePoolId: "2", AllocatedSize: 5000000000,
       ErasureSpecies: "none", OperatingStatus: "FULL", ExpectedStatus: "FULL" },
     ds_storage_pools: { Name: pool },
     ds_vslots: { NodeId: 1, PDiskId: 2, VSlotId: 1010, GroupGeneration: 3, Status: "READY" },
-    ds_pdisks: { Status: "ACTIVE", AvailableSize: 12000000000 },
+    ds_pdisks: { Status: "ACTIVE", DecommitStatus: "DECOMMIT_NONE", Guid: pdiskGuid, AvailableSize: 12000000000 },
   };
   disk = {
     VDiskId: { GroupID: groupId, GroupGeneration: 3 }, NodeId: 1, PDiskId: 2, VDiskSlotId: 1010,
-    StoragePoolName: pool, InstanceGuid: "12345678901234567890", DiskSpace: "Green", Replicated: true,
+    StoragePoolName: pool, Guid: pdiskGuid, InstanceGuid: "12345678901234567890", DiskSpace: "Green", Replicated: true,
     VDiskState: "OK", DonorMode: false,
   };
   page = idle;
@@ -42,15 +46,23 @@ class Fixture extends ShellCommandExecutor {
     this.calls.push(command);
     const submit = command.includes("&action=compact");
     let stdout: string;
-    if (command.includes("healthcheck")) stdout = JSON.stringify({ self_check_result: this.health });
+    if (command.includes("docker inspect")) {
+      await this.inspectDelay;
+      stdout = JSON.stringify({
+        id: this.containerId, bindings: [{ HostIp: "127.0.0.1", HostPort: String(profile.ports.monitoring) }],
+      });
+    } else if (command.includes("healthcheck")) stdout = JSON.stringify({ self_check_result: this.health });
     else if (command.includes("counters=vdisks")) stdout = JSON.stringify({ sensors: [
       { labels: { sensor: "Other", group: 7 }, hist: { buckets: [] } },
       { labels: { sensor: "SpaceInHugeChunksCouldBeFreedViaCompaction", group: "10" }, value: 42 },
       { labels: { sensor: "SpaceInHugeChunksCouldBeFreedViaCompaction", group: String(groupId),
         pdisk: "000000002", storagePool: pool }, value: 1200 },
     ] }) + "\n200";
-    else if (command.includes("vdiskinfo?")) stdout = JSON.stringify({ VDiskStateInfo: [this.disk] }) + "\n200";
-    else if (command.includes(actor)) stdout = submit ? this.ack : this.page + "\n200";
+    else if (command.includes("vdiskinfo?")) {
+      const direct = command.includes(`http://127.0.0.1:${profile.ports.monitoring}/viewer/`);
+      const disk = direct && this.directInstance ? { ...this.disk, InstanceGuid: this.directInstance } : this.disk;
+      stdout = JSON.stringify({ VDiskStateInfo: [disk] }) + "\n200";
+    } else if (command.includes(actor)) stdout = submit ? this.ack : this.page + "\n200";
     else {
       const row = Object.entries(this.rows).find(([name]) => command.includes(name));
       if (!row) throw Error("Unexpected command");
@@ -97,10 +109,15 @@ describe("FULL LogoBlobs compaction", () => {
     (e: Fixture) => { e.rows.ds_groups.ErasureSpecies = "block-4-2"; },
     (e: Fixture) => { e.rows.ds_storage_pools.Name = "/local/another:hdd"; },
     (e: Fixture) => { e.rows.ds_groups.ExpectedStatus = "DEGRADED"; },
+    (e: Fixture) => { e.rows.ds_groups.StoragePoolId = "18446744073709551616"; },
     (e: Fixture) => { e.rows.ds_vslots.GroupGeneration++; },
     (e: Fixture) => { e.rows.ds_vslots.Status = "REPLICATING"; },
     (e: Fixture) => { e.duplicate = true; },
     (e: Fixture) => { e.rows.ds_pdisks.AvailableSize = 0; },
+    (e: Fixture) => { e.rows.ds_pdisks.DecommitStatus = "DECOMMIT_IMMINENT"; },
+    (e: Fixture) => { e.disk.Guid = "11122233344455566678"; },
+    (e: Fixture) => { e.rows.ds_pdisks.Guid = e.disk.Guid = "11122233344455566678"; },
+    (e: Fixture) => { e.containerId = "b".repeat(64); },
     (e: Fixture) => { e.disk.DonorMode = true; },
     (e: Fixture) => { e.disk.VDiskSlotId++; },
     (e: Fixture) => { e.disk.InstanceGuid = "12345678901234567891"; },
@@ -110,6 +127,33 @@ describe("FULL LogoBlobs compaction", () => {
     const { planId } = await compactVDisk(ctx, { groupId });
     change(executor);
     await expect(compactVDisk(ctx, { groupId, confirm: true, planId })).rejects.toThrow();
+    expect(executor.requests).toHaveLength(0);
+  });
+
+  it("preserves Uint64 identifiers in storage discovery", async () => {
+    const { ctx, executor } = setup();
+    executor.rows.ds_groups.BoxId = "4294967296";
+    executor.rows.ds_groups.StoragePoolId = "18446744073709551615";
+    await expect(compactVDisk(ctx, { groupId })).resolves.toMatchObject({ outcome: "planned" });
+    expect(executor.calls.find(command => command.includes("ds_storage_pools")))
+      .toContain("BoxId = 4294967296ul AND StoragePoolId = 18446744073709551615ul");
+  });
+
+  it("rejects a monitoring endpoint with matching coordinates but a different physical disk", async () => {
+    const { ctx, executor } = setup();
+    executor.disk.Guid = "11122233344455566678";
+    await expect(compactVDisk(ctx, { groupId })).rejects.toThrow(/VDisk/);
+    expect(executor.calls.some(command => command.includes(actor))).toBe(false);
+  });
+
+  it("matches the VDisk instance behind a monitoring proxy even when two stacks share a PDisk GUID", async () => {
+    const { ctx, executor } = setup();
+    ctx.profile.monitoringBaseUrl = "https://proxy.test/ydb";
+    executor.rows.ds_pdisks.Guid = executor.disk.Guid = "1";
+    const { planId } = await compactVDisk(ctx, { groupId });
+    expect(planId).toBeDefined();
+    executor.directInstance = "12345678901234567891";
+    await expect(compactVDisk(ctx, { groupId, planId, confirm: true })).rejects.toThrow(/VDisk/);
     expect(executor.requests).toHaveLength(0);
   });
 
@@ -150,7 +194,7 @@ describe("FULL LogoBlobs compaction", () => {
           return;
         }
         logins++;
-        res.setHeader("Set-Cookie", "ydb_session_id=synthetic-cookie; Path=/");
+        res.setHeader("Set-Cookie", "ydb_session_id=synthetic-cookie; Path=/; HttpOnly; Secure");
         res.end();
         return;
       }
@@ -185,7 +229,7 @@ describe("FULL LogoBlobs compaction", () => {
           ? real.run(profile, spec) : fixture.run(profile, spec),
       }, ConfigSchema.parse({ profiles: { default: {
         tenantPath: "/local/demo", rootPasswordFile: file,
-        monitoringBaseUrl: "http://127.0.0.1:" + address.port,
+        ports: { monitoring: address.port },
       } } }));
       const plan = await compactVDisk(ctx, { groupId });
       expect(requests).toHaveLength(3);
@@ -202,14 +246,34 @@ describe("FULL LogoBlobs compaction", () => {
     }
   });
 
-  it("serializes checks and dispatch on a single static container", async () => {
+  it.each([
+    [{}, { ssh: { host: "unused.test" } }],
+    [{ mode: "ssh", ssh: { host: "example.test", user: "ops" } }, { mode: "ssh", ssh: { host: "ops@example.test", port: 22 } }],
+    [{}, { staticContainer: "aaaaaaaaaaaa" }],
+  ])("serializes checks and submissions for one container across profiles, case %#", async (a, b) => {
+    const executor = new Fixture();
+    const config = ConfigSchema.parse({ profiles: {
+      default: { tenantPath: "/local/demo", ...a }, alias: { tenantPath: "/local/demo", ...b },
+    } });
+    const first = createContext("default", executor, config);
+    const second = createContext("alias", executor, config);
+    const planA = await compactVDisk(first, { groupId });
+    const planB = await compactVDisk(second, { groupId });
+    const submission = compactVDisk(first, { groupId, confirm: true, planId: planA.planId });
+    await expect(compactVDisk(second, { groupId, confirm: true, planId: planB.planId })).rejects.toThrow(/in flight/);
+    await expect(submission).resolves.toMatchObject({ outcome: "submitted" });
+    expect(executor.requests).toHaveLength(1);
+    await expect(compactVDisk(second, { groupId })).resolves.toMatchObject({ outcome: "planned" });
+  });
+
+  it("rejects an overlapping submission even when its Docker lookup finishes after the first submission", async () => {
     const { ctx, executor } = setup();
     const { planId } = await compactVDisk(ctx, { groupId });
     const first = compactVDisk(ctx, { groupId, confirm: true, planId });
+    executor.inspectDelay = first;
     await expect(compactVDisk(ctx, { groupId, confirm: true, planId })).rejects.toThrow(/in flight/);
     await expect(first).resolves.toMatchObject({ outcome: "submitted" });
     expect(executor.requests).toHaveLength(1);
-    await expect(compactVDisk(ctx, { groupId })).resolves.toMatchObject({ outcome: "planned" });
   });
 
   it("never dispatches after cancellation or an unsuccessful preflight", async () => {
