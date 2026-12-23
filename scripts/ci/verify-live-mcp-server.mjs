@@ -247,6 +247,7 @@ async function verifyToolRegistry(client) {
       "local_ydb_check_prerequisites",
       "local_ydb_apply_schema",
       "local_ydb_sql",
+      "local_ydb_compact_vdisk",
       "local_ydb_permissions",
       "local_ydb_add_dynamic_nodes",
       "local_ydb_dump_tenant",
@@ -256,6 +257,7 @@ async function verifyToolRegistry(client) {
     const expectedDestructiveTools = new Set([
       "local_ydb_apply_schema",
       "local_ydb_sql",
+      "local_ydb_compact_vdisk",
       "local_ydb_permissions",
       "local_ydb_restore_tenant",
       "local_ydb_cleanup_storage",
