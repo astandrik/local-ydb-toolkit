@@ -26,9 +26,15 @@ export function assertPublishedMcp({ serverInfo, capabilities, tools, prompts },
   assert.equal(serverInfo?.version, expectedVersion, "Running MCP version must match the plugin pin");
   assert(capabilities?.tools);
   assert(capabilities?.prompts);
-  assert.equal(tools.length, 39);
-  assert.equal(new Set(tools.map((tool) => tool.name)).size, 39);
-  for (const name of ["local_ydb_status_report", "local_ydb_healthcheck", "local_ydb_sql"]) {
+  // The installed plugin stays on the 39-tool server until its npm pin is updated.
+  const [major, minor, patch] = expectedVersion.split(".").map(Number);
+  const legacy = major === 0 && (minor < 19 || (minor === 19 && patch <= 1));
+  const count = legacy ? 39 : 40;
+  const required = ["local_ydb_status_report", "local_ydb_healthcheck", "local_ydb_sql"];
+  if (!legacy) required.push("local_ydb_compact_vdisk");
+  assert.equal(tools.length, count);
+  assert.equal(new Set(tools.map((tool) => tool.name)).size, count);
+  for (const name of required) {
     assert(tools.some((tool) => tool.name === name), `Missing tool: ${name}`);
   }
   assert.deepEqual(prompts.map((prompt) => prompt.name).sort(), expectedPromptNames);

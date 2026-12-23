@@ -3,6 +3,7 @@ export * from "./operations/context.js";
 export * from "./operations/checks.js";
 export * from "./operations/images.js";
 export * from "./operations/storage.js";
+export * from "./operations/compaction.js";
 export * from "./operations/stack.js";
 export * from "./operations/tenant.js";
 export * from "./operations/dynamic-nodes.js";

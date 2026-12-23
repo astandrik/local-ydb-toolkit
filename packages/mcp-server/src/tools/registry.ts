@@ -8,6 +8,7 @@ import {
   bootstrapRootDatabase,
   checkPrerequisites,
   cleanupStorage,
+  compactVDisk,
   containerLogs,
   createTenant,
   databaseStatus,
@@ -48,6 +49,7 @@ import {
   ApplySchemaArgs,
   AuthHardeningArgs,
   CleanupArgs,
+  CompactVDiskArgs,
   DestroyStackArgs,
   DumpArgs,
   DynamicAuthConfigArgs,
@@ -75,6 +77,7 @@ import {
   applySchemaSchema,
   authHardeningSchema,
   cleanupSchema,
+  compactVDiskSchema,
   destroyStackSchema,
   dumpSchema,
   dynamicAuthConfigSchema,
@@ -343,6 +346,18 @@ export const toolDefinitions = [
     inputSchema: profileSchema(),
     annotations: readOnlyAnnotations(),
     handler: withContext(ProfileArgs, (context) => storagePlacement(context)),
+  }),
+  defineTool({
+    group: "storage",
+    name: "local_ydb_compact_vdisk",
+    description:
+      "Plan FULL LogoBlobs compaction for one dynamic erasure=none group in the configured tenant pool. Check health, placement and the actor first. Use confirm=true with the reviewed planId to submit once. Recheck without confirmation to observe activity and space.",
+    inputSchema: compactVDiskSchema(),
+    annotations: mutatingAnnotations({ destructive: true }),
+    handler: async (args, options) => {
+      const parsed = CompactVDiskArgs.parse(args ?? {});
+      return compactVDisk(createToolContext(parsed, options), { ...parsed, signal: options.signal });
+    },
   }),
   defineTool({
     group: "storage",

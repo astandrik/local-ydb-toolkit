@@ -6,7 +6,7 @@ import {
   verifyManagedSqlLive,
 } from "./managed-sql-live.mjs";
 
-test("requires exactly 39 tools and the conservative mixed SQL annotations", () => {
+test("requires exactly 40 tools and the conservative mixed SQL annotations", () => {
   const tools = Array.from({ length: 38 }, (_, index) => ({
     name: `local_ydb_fixture_${index}`,
     annotations: {
@@ -16,6 +16,7 @@ test("requires exactly 39 tools and the conservative mixed SQL annotations", () 
       openWorldHint: true,
     },
   }));
+  tools.push({ name: "local_ydb_compact_vdisk" });
   tools.push({
     name: "local_ydb_sql",
     annotations: {
@@ -29,7 +30,7 @@ test("requires exactly 39 tools and the conservative mixed SQL annotations", () 
   assert.doesNotThrow(() => assertLiveToolRegistry({ tools }));
   assert.throws(
     () => assertLiveToolRegistry({ tools: tools.slice(0, -1) }),
-    /exactly 39 tools/,
+    /exactly 40 tools/,
   );
   assert.throws(
     () => assertLiveToolRegistry({

@@ -32,7 +32,7 @@ afterEach(async () => {
 });
 
 describe("MCP protocol contract", () => {
-  it("keeps the application and compatibility factories on the same 39/8/0 surface", async () => {
+  it("keeps the application and compatibility factories on the same 40/8/0 surface", async () => {
     const applicationSnapshot = await protocolSnapshot(createLocalYdbMcpApplication());
     const compatibilitySnapshot = await protocolSnapshot(createLocalYdbMcpServer());
 
@@ -40,7 +40,7 @@ describe("MCP protocol contract", () => {
     expect(applicationSnapshot.capabilities.tools).toEqual({});
     expect(applicationSnapshot.capabilities.prompts).toEqual({ listChanged: true });
     expect(applicationSnapshot.capabilities.resources).toBeUndefined();
-    expect(applicationSnapshot.tools).toHaveLength(39);
+    expect(applicationSnapshot.tools).toHaveLength(40);
     expect(canonicalJson(applicationSnapshot.tools)).toBe(canonicalJson(localYdbTools));
     expect(applicationSnapshot.prompts).toHaveLength(8);
     expect(JSON.stringify(applicationSnapshot.prompts)).toBe(JSON.stringify(localYdbPrompts));

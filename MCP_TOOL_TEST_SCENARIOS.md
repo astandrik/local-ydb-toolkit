@@ -25,6 +25,7 @@ This document covers all public `local_ydb_*` tools currently registered by the 
 - `local_ydb_auth_check`
 - `local_ydb_storage_placement`
 - `local_ydb_add_storage_groups`
+- `local_ydb_compact_vdisk`
 - `local_ydb_reduce_storage_groups`
 - `local_ydb_storage_leftovers`
 - `local_ydb_list_versions`
@@ -72,7 +73,7 @@ Expected:
 - Neither command echoes configuration paths, file contents, or environment values.
 - `--verison`, a positional argument, `--help --version`, repeated flags, and short
   aliases (`-h`, `-v`) produce empty stdout, a usage error on stderr, and exit code `2`.
-- Starting without arguments still completes MCP initialization and exposes 39 tools
+- Starting without arguments still completes MCP initialization and exposes 40 tools
   and 8 prompts without banners or other non-JSON-RPC stdout.
 - Importing the package does not print output or start a server, including when the
   importing process has a `--help` argument.
@@ -932,6 +933,22 @@ Avoid:
 - treating `DecommitGroups` or `storage_units_to_remove` as a pool expansion path
 - using a partial `DefineStoragePool` shape that drops `PDiskFilter`, `ScopeId`, or `ItemConfigGeneration`
 
+## Scenario 13A: Compact one VDisk
+
+Use a disposable tenant with a dedicated, operational erasure=none group. Replace the illustrative ID with the actual group ID from storage placement. Run each step separately.
+
+```json
+{ "tool": "local_ydb_compact_vdisk", "arguments": { "profile": "ghcr261-auth", "groupId": 2147483661, "confirm": false } }
+```
+
+Expect `executed: false`, an idle plan with one target, a `planId` and two byte counters. A missing, ambiguous or unhealthy target must never send a compact request. Verify a missing or stale plan ID is rejected on confirmation. Proceed only after explicit approval and substitute the reviewed fingerprint.
+
+```json
+{ "tool": "local_ydb_compact_vdisk", "arguments": { "profile": "ghcr261-auth", "groupId": 2147483661, "planId": "<reviewed-plan-id>", "confirm": true } }
+```
+
+Expect a single FULL LogoBlobs request. `submitted` means the actor acknowledged it. Recheck without confirmation until idle and compare allocation, PDisk free space, health and application reads. If busy, wait. If the outcome is unknown, inspect the VDisk before taking further action. Never retry automatically or expect guaranteed savings.
+
 ## Scenario 14: Destroy Stack
 
 Goal: remove tenant metadata, local-ydb nodes, Docker network, and profile storage from one tool.
@@ -1070,6 +1087,8 @@ Avoid:
   `local_ydb_pull_image`, `local_ydb_pull_status`
 - Storage-pool expansion:
   `local_ydb_add_storage_groups`
+- Single-VDisk LogoBlobs compaction:
+  `local_ydb_compact_vdisk`
 - Storage-pool reduction by rebuild:
   `local_ydb_reduce_storage_groups`
 - Version upgrade by rebuild:

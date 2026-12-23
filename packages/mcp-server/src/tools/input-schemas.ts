@@ -958,6 +958,32 @@ export function addDynamicNodesSchema(): Tool["inputSchema"] {
   };
 }
 
+export function compactVDiskSchema(): Tool["inputSchema"] {
+  return {
+    type: "object",
+    required: ["groupId"],
+    properties: {
+      profile: profileProperty(),
+      configPath: configPathProperty(),
+      groupId: {
+        type: "integer",
+        minimum: 1,
+        maximum: 0xffff_ffff,
+        description: "One dynamic storage group ID from the selected tenant pool.",
+      },
+      planId: {
+        type: "string",
+        pattern: "^[0-9a-f]{64}$",
+        description: "Target fingerprint returned by the idle plan. Required to submit.",
+      },
+      confirm: confirmProperty("submit one FULL LogoBlobs compaction for the reviewed planId"),
+    },
+    if: { properties: { confirm: { const: true } }, required: ["confirm"] },
+    then: { required: ["planId"] },
+    additionalProperties: false,
+  };
+}
+
 export function addStorageGroupsSchema(): Tool["inputSchema"] {
   return {
     type: "object",

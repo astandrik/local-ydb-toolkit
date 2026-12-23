@@ -229,6 +229,7 @@ async function verifyToolRegistry(client) {
       "local_ydb_graphshard_check",
       "local_ydb_auth_check",
       "local_ydb_storage_placement",
+      "local_ydb_compact_vdisk",
       "local_ydb_container_logs",
       "local_ydb_permissions",
       "local_ydb_add_dynamic_nodes",

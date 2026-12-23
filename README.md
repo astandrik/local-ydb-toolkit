@@ -160,7 +160,7 @@ Official MCP Registry metadata is prepared in `server.json` under the name `io.g
 <!-- BEGIN GENERATED MCP TOOLS -->
 ## Tools
 
-The server exposes 39 tools. This index is generated from the runtime tool registry; edit `toolDefinitions` and run `npm run docs:generate` to update it.
+The server exposes 40 tools. This index is generated from the runtime tool registry; edit `toolDefinitions` and run `npm run docs:generate` to update it.
 
 ### Checks
 
@@ -208,6 +208,7 @@ The server exposes 39 tools. This index is generated from the runtime tool regis
 
 | Tool | Mode | Description |
 | --- | --- | --- |
+| `local_ydb_compact_vdisk` | plan-first mutation | Plan FULL LogoBlobs compaction for one dynamic erasure=none group in the configured tenant pool. Check health, placement and the actor first. Use confirm=true with the reviewed planId to submit once. Recheck without confirmation to observe activity and space. |
 | `local_ydb_add_storage_groups` | plan-first mutation | Increase NumGroups for one tenant storage pool using the current ReadStoragePool definition. Without confirm=true this returns the DefineStoragePool plan, rollback, target pool, and target count; when the update succeeds it verifies NumGroups and tenant metadata. |
 | `local_ydb_reduce_storage_groups` | plan-first mutation | Reduce NumGroups for a tenant storage pool by dumping the tenant, rebuilding the profile stack with a smaller storagePoolCount, restoring the dump, and reapplying auth when needed. Before dump or destroy, it inspects every one-off dynamic node and preserves its exact gRPC, monitoring, and IC ports; an incomplete definition aborts the rebuild. |
 | `local_ydb_cleanup_storage` | plan-first mutation | Delete only the explicitly supplied local-ydb host paths or Docker volumes. Use after inspecting local_ydb_storage_leftovers; without confirm=true this returns the cleanup plan and removes nothing. |
@@ -386,7 +387,13 @@ Mutating tools include image pulls, root-database bootstrap, tenant topology boo
 
 Without `confirm: true`, mutating tools return planned commands, risk, rollback notes, and verification steps.
 
-### Managed SQL/YQL
+#### VDisk compaction
+
+Use `local_ydb_compact_vdisk` for FULL LogoBlobs compaction of one dynamic, single-VDisk group in the selected tenant's `<tenantPath>:<storagePoolKind>` pool. The initial call with `groupId` reads placement, health and monitoring state. Review the target, available space and recovery plan. An idle plan returns a `planId`. Only repeat the call with that ID and `confirm: true` after approval. Recheck without confirmation to observe activity, group allocation and PDisk free space. Acknowledgement does not prove completion. Stop on an unknown result. The tool leaves group count and Hive assignments unchanged.
+
+See the [VDisk compaction procedure](skills/local-ydb/references/vdisk-compaction.md) for the monitoring contract and post-checks.
+
+## Managed SQL/YQL
 
 `local_ydb_sql` uses YDB Query Service for managed YQL v1 against the selected configured local-ydb profile:
 

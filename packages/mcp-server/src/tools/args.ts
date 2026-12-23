@@ -561,6 +561,14 @@ export const RemoveDynamicNodesArgs = MutatingArgs.extend({
   nodeIds: z.array(z.number().int().positive()).max(10).optional(),
 });
 
+export const CompactVDiskArgs = MutatingArgs.extend({
+  groupId: z.number().int().positive().max(0xffff_ffff),
+  planId: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+}).refine((value) => !value.confirm || value.planId !== undefined, {
+  message: "A reviewed planId is required with confirm=true.",
+  path: ["planId"],
+});
+
 export const AddStorageGroupsArgs = MutatingArgs.extend({
   count: z.number().int().positive().max(10).optional(),
   poolName: z.string().optional(),
