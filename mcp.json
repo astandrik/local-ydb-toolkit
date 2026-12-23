@@ -7,7 +7,7 @@
       "args": [
         "--yes",
         "--prefix=./.codex-plugin",
-        "@astandrik/local-ydb-mcp@0.19.1"
+        "@astandrik/local-ydb-mcp@0.20.0"
       ]
     }
   }
