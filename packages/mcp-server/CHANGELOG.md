@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.20.0](https://github.com/astandrik/local-ydb-toolkit/compare/mcp-server-v0.19.1...mcp-server-v0.20.0) (2026-12-23)
+
+
+### Features
+
+* **mcp-server:** add plan-first VDisk LogoBlobs compaction ([#199](https://github.com/astandrik/local-ydb-toolkit/issues/199)) ([c7c34b2](https://github.com/astandrik/local-ydb-toolkit/commit/c7c34b2944460674440c2df25eebb911db65b03a))
+
 ## [0.19.1](https://github.com/astandrik/local-ydb-toolkit/compare/mcp-server-v0.19.0...mcp-server-v0.19.1) (2026-11-12)
 
 
