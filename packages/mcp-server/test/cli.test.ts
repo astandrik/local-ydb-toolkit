@@ -80,7 +80,7 @@ describe("MCP CLI", () => {
       expect(client.getServerVersion()).toEqual({ name: "local-ydb-toolkit", version: packageVersion });
       const { tools } = await client.listTools(undefined, { timeout: processTimeout });
       const { prompts } = await client.listPrompts(undefined, { timeout: processTimeout });
-      expect(tools).toHaveLength(39);
+      expect(tools).toHaveLength(40);
       expect(prompts).toHaveLength(8);
       expect(tools.map((tool) => tool.name)).toContain("local_ydb_inventory");
       expect(prompts.map((prompt) => prompt.name)).toContain("local_ydb_diagnose_stack");

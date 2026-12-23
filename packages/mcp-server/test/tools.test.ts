@@ -195,6 +195,7 @@ describe("mcp tools", () => {
       "local_ydb_bootstrap_root_database",
       "local_ydb_check_prerequisites",
       "local_ydb_cleanup_storage",
+      "local_ydb_compact_vdisk",
       "local_ydb_container_logs",
       "local_ydb_create_tenant",
       "local_ydb_database_status",
@@ -226,6 +227,24 @@ describe("mcp tools", () => {
       "local_ydb_upgrade_version",
       "local_ydb_write_dynamic_auth_config"
     ]);
+  });
+
+  it("exposes one guarded storage compaction and rejects unsafe calls before discovery", async () => {
+    const name = "local_ydb_compact_vdisk";
+    const tool = localYdbTools.find((item) => item.name === name);
+    expect(tool?.annotations).toMatchObject({ readOnlyHint: false, idempotentHint: false });
+    expect(tool?.inputSchema).toMatchObject({ required: ["groupId"], additionalProperties: false });
+    const executor = new RecordingExecutor();
+    const config = ConfigSchema.parse({});
+    for (const args of [
+      {}, { groupId: 0 }, { groupId: -1 }, { groupId: 1.5 }, { groupId: 2 ** 32 },
+      { groupId: "123" }, { groupId: 123, confirm: "true" }, { groupId: 123, confirm: true },
+      { groupId: 123, planId: "invalid" }, { groupId: 123, dbname: "Blocks" },
+      { groupId: 123, url: "http://example.test" }, { groupId: 123, vSlotId: 1 },
+    ]) {
+      await expect(callLocalYdbToolForTest(name, args, { config, executor })).rejects.toThrow();
+    }
+    expect(executor.commands).toEqual([]);
   });
 
   it("registers managed SQL in its own group with the conservative mixed-action contract", () => {
@@ -912,6 +931,7 @@ describe("mcp tools", () => {
     const destructiveTools = new Set([
       "local_ydb_apply_schema",
       "local_ydb_cleanup_storage",
+      "local_ydb_compact_vdisk",
       "local_ydb_destroy_stack",
       "local_ydb_permissions",
       "local_ydb_reduce_storage_groups",

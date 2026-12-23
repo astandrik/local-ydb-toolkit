@@ -1,6 +1,6 @@
 ---
 name: local-ydb
-description: Operate local-ydb deployments, especially Docker setups using ghcr.io/ydb-platform/local-ydb, CMS-created tenants, GraphShard metrics, dynamic nodes, managed YQL query/explain/execute, structured table DDL generation/validation/application, YDB static credentials, auth hardening, monitoring exposure, storage pool changes, single-disk rebuilds, rollback planning, upstream ydb-platform/ydb source lookup through gh api, and troubleshooting local-ydb readiness, TLS, anonymous access, or viewer/json graph endpoints.
+description: Operate local-ydb deployments, especially Docker setups using ghcr.io/ydb-platform/local-ydb, CMS-created tenants, GraphShard metrics, dynamic nodes, managed YQL query/explain/execute, structured table DDL generation/validation/application, YDB static credentials, auth hardening, monitoring exposure, storage pool changes, VDisk LogoBlobs compaction, single-disk rebuilds, rollback planning, upstream ydb-platform/ydb source lookup through gh api, and troubleshooting local-ydb readiness, TLS, anonymous access, or viewer/json graph endpoints.
 ---
 
 # Local YDB
@@ -27,6 +27,7 @@ Use this skill to inspect, document, run, harden, troubleshoot, or generate and 
 
 - Read `references/topology.md` when starting or documenting static nodes, dynamic nodes, tenants, GraphShard, storage pools, or upstream YDB source lookups.
 - Read `references/auth-hardening.md` when working on mandatory auth, static username/password credentials, monitoring access, reverse-proxy exposure, or TLS.
+- Read `references/vdisk-compaction.md` for FULL LogoBlobs compaction of a storage group, reclaiming obsolete blobs after a Hive move, or distinguishing these from table compaction and pool reduction.
 - Read `references/storage-migration.md` when adding PDisks, changing storage placement, moving storage onto one physical disk, creating replacement tenants, migrating data, decommissioning groups, reclaiming space, cleaning old Docker volumes/PDisks/dumps, or debugging why UI and BSC disagree about storage.
 - Read `references/verification.md` when checking health, tenant state, GraphShard, graph data, storage, or auth behavior.
 - Read `references/mcp-tool-scenarios.md` when testing MCP tools, exercising the managed SQL safety matrix, planning structured schema generation/apply flows, or building reusable generate-then-validate-then-apply examples.

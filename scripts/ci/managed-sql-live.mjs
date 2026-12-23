@@ -6,8 +6,9 @@ const MAX_BASE_TABLE_NAME_LENGTH = 115;
 
 export function assertLiveToolRegistry(result) {
   assert(Array.isArray(result?.tools), "tools/list did not return a tools array.");
-  assert(result.tools.length === 39, `Expected exactly 39 tools, received ${result.tools.length}.`);
+  assert(result.tools.length === 40, `Expected exactly 40 tools, received ${result.tools.length}.`);
 
+  assert(result.tools.some((tool) => tool.name === "local_ydb_compact_vdisk"), "Missing VDisk compaction tool.");
   const sqlTool = result.tools.find((tool) => tool.name === SQL_TOOL);
   assert(sqlTool, `Missing MCP tool ${SQL_TOOL}.`);
   const expectedAnnotations = {

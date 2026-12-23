@@ -33,6 +33,16 @@ test("accepts the pinned version and rejects a wrong version with the same 39 to
   assert.throws(() => assertPublishedMcp(snapshot("0.7.2"), "0.18.2"), /version must match the plugin pin/);
 });
 
+test("checks the compaction tool when the plugin moves beyond the 0.19.1 pin", () => {
+  assertPublishedMcp(snapshot("0.19.1"), "0.19.1");
+  const next = snapshot("0.20.0");
+  assert.throws(() => assertPublishedMcp(next, "0.20.0"));
+  next.tools.push({ name: "unrelated" });
+  assert.throws(() => assertPublishedMcp(next, "0.20.0"), /Missing tool: local_ydb_compact_vdisk/);
+  next.tools.at(-1).name = "local_ydb_compact_vdisk";
+  assertPublishedMcp(next, "0.20.0");
+});
+
 test("rejects missing tools, duplicates, wrong identity and prompts despite matching counts", () => {
   const missingHealthcheck = snapshot();
   missingHealthcheck.tools[1].name = "unrelated_tool";
