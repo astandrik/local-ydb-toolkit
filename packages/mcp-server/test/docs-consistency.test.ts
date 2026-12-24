@@ -211,14 +211,24 @@ describe("repository skill consistency", () => {
     expect(rootSection).toContain("2260/9069/19305");
     expect(rootSection).toContain("2261/9070/19306");
     expect(rootSection).toContain("five dynamic nodes total");
-    expect(rootSection).toContain("docker rm -f ydb-dyn-example-ghcr261-4 ydb-dyn-example-ghcr261-5");
+    expect(rootSection).not.toContain("docker rm -f");
+    const rollback = rootSection.split("## Scenario 12:")[0].split("\n")
+      .filter((line) => line.startsWith('{ "tool": "local_ydb_remove_dynamic_nodes"'))
+      .map((line) => JSON.parse(line));
+    expect(rollback).toEqual([{
+      tool: "local_ydb_remove_dynamic_nodes",
+      arguments: {
+        profile: "ghcr261-auth",
+        confirm: false,
+        containers: ["ydb-dyn-example-ghcr261-5"],
+      },
+    }]);
     expect(rootSection).toContain("explicit `startIndex: 2` is rejected before a mutating plan");
     expect(rootSection).toContain("exact container is stably running");
     expect(rootSection).toContain("default plan-only output targets the highest one-off suffix, `ydb-dyn-example-ghcr261-5`");
     expect(rootSection).toContain("Configured suffix `-2` is removable only through an explicit");
     expect(rootSection).toContain("rollback for the removed one-off node uses `local_ydb_add_dynamic_nodes`");
     expect(rootSection).toContain("rollback uses `local_ydb_restart_stack` or `local_ydb_bootstrap`");
-    expect(rootSection).not.toContain("docker rm -f ydb-dyn-example-ghcr261-2 ydb-dyn-example-ghcr261-3");
   });
 });
 

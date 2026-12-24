@@ -85,6 +85,8 @@ function checkRollout(source) {
   assert.match(retirement, /retention deadline/);
   assert.match(retirement, /absent from the operational locations/);
   const rollout = section(source, "Rollout Sequence");
+  const preflight = rollout.indexOf("check-only compatibility preflight");
+  assert.ok(preflight >= 0 && preflight < rollout.search(/^1\. /m), "preflight before the rollout");
   const steps = [...rollout.matchAll(/^\d+\. (.+)$/gm)].map(([, step]) => step);
   const start = steps.findIndex((step) => step.startsWith("Start only the static node"));
   const rotate = steps.findIndex((step) => step.startsWith("Rotate the root password"));
@@ -93,12 +95,15 @@ function checkRollout(source) {
   const admit = steps.findIndex((step) => step.startsWith("Admit clients"));
   assert.ok(start >= 0 && start < rotate && rotate < verify && verify < retire && retire < admit, "start → rotate → verify → retire backups → admit");
   assert.ok(!steps.slice(0, verify).some((step) => /(?:start|admit|enable).*(?:clients|public monitoring)/i.test(step) && !step.includes("keep clients stopped")));
-  const mcpSteps = steps.slice(steps.findIndex((step) => step.includes("local_ydb_dump_tenant")));
+  const dump = steps.findIndex((step) => step.includes("local_ydb_dump_tenant"));
+  assert.ok(dump > admit);
+  const mcpSteps = steps.slice(dump);
   const harden = mcpSteps.findIndex((step) => step.includes("local_ydb_apply_auth_hardening"));
   const plan = mcpSteps.findIndex((step) => step.includes("local_ydb_set_root_password(confirm=false"));
   const apply = mcpSteps.findIndex((step) => step.includes("local_ydb_set_root_password(confirm=true"));
-  const final = mcpSteps.findIndex((step) => step.startsWith("verify rotation"));
-  assert.ok(harden >= 0 && harden < plan && plan < apply && apply < final);
+  const final = mcpSteps.findIndex((step) => step.startsWith("Verify rotation"));
+  const restore = mcpSteps.findIndex((step) => step.includes("local_ydb_restore_tenant"));
+  assert.ok(harden >= 0 && harden < plan && plan < apply && apply < final && final < restore);
 }
 
 test("hardening requires rotation before client admission", () => checkRollout(auth));
@@ -137,6 +142,13 @@ for (const [name, mutate] of scenarioMutations) {
 test("negative control: clients started before credential verification", () => {
   checkRollout(auth);
   const mutant = auth.replace("Start only the static node, then the dynamic nodes; keep clients stopped", "Start static and dynamic nodes and clients");
+  assert.notEqual(mutant, auth);
+  assert.throws(() => checkRollout(mutant));
+});
+
+test("negative control: a restore before the new authentication checks is unsafe", () => {
+  const restore = auth.match(/^9\. Only after these checks, review .*local_ydb_restore_tenant.*$/m)[0];
+  const mutant = auth.replace(restore, "").replace("3. Plan", restore + "\n3. Plan");
   assert.notEqual(mutant, auth);
   assert.throws(() => checkRollout(mutant));
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -75,15 +75,20 @@ test("the old printf JSON contract fails for quotes and backslashes", async () =
 async function runViewer(t, { failure, secret = password, basePath = "/" } = {}) {
   const root = await fixture(t);
   await writeFile(join(root, "password"), secret + "\n", { mode: 0o600 });
-  await writeFile(join(root, "sudo"), `#!/usr/bin/env python3
-import json, os, pathlib, sys
-root = pathlib.Path(os.environ["FIXTURE_ROOT"])
-(root / "argv.json").write_text(json.dumps(sys.argv[1:]))
-if os.environ.get("FIXTURE_FAILURE") == "read":
-    sys.stderr.write(${JSON.stringify(password)})
-    sys.exit(17)
-sys.stdout.buffer.write((root / "password").read_bytes())
-`, { mode: 0o700 });
+  const file = join(root, "password");
+  if (failure === "wide") await chmod(file, 0o644);
+  if (failure === "symlink") await symlink(file, join(root, "link"));
+  const fileName = { read: "missing", symlink: "link" }[failure] ?? "password";
+  const otherRequests = [];
+  const other = createServer((request, response) => {
+    otherRequests.push(request.url);
+    response.writeHead(401);
+    response.end();
+  });
+  other.listen(0, "127.0.0.1");
+  await once(other, "listening");
+  t.after(() => { other.closeAllConnections(); other.close(); });
+  const foreign = `http://127.0.0.1:${other.address().port}/node/1/viewer/json/capabilities`;
   const requests = [];
   const viewerPrefix = basePath.replace(/\/+$/, "");
   const server = createServer(async (request, response) => {
@@ -92,7 +97,13 @@ sys.stdout.buffer.write((root / "password").read_bytes())
     requests.push({ url: request.url, cookie: request.headers.cookie, body });
     if (failure === "timeout") return;
     if (request.url === "/login") {
-      if (failure === "login") {
+      if (failure === "redirect-login") {
+        response.writeHead(307, { Location: foreign });
+        response.end();
+      } else if (failure === "no-session") {
+        response.writeHead(200);
+        response.end();
+      } else if (failure === "login") {
         response.writeHead(401);
         response.end(password + token + cookie);
       } else {
@@ -102,7 +113,11 @@ sys.stdout.buffer.write((root / "password").read_bytes())
     } else if (failure === "json") {
       response.end("not JSON: " + password);
     } else if (request.url.startsWith(`${viewerPrefix}/viewer/json/capabilities?`)) {
-      response.writeHead(307, { Location: "/node/1/viewer/json/capabilities" });
+      const redirect = {
+        "foreign-origin": foreign,
+        "other-route": "/node/1/viewer/json/other",
+      }[failure] ?? "/node/1/viewer/json/capabilities";
+      response.writeHead(307, { Location: redirect });
       response.end();
     } else if (request.url === "/node/1/viewer/json/capabilities" || request.url.startsWith(`${viewerPrefix}/viewer/json/nodelist?`)) {
       response.setHeader("Content-Type", "application/json");
@@ -119,25 +134,26 @@ sys.stdout.buffer.write((root / "password").read_bytes())
   t.after(() => { server.closeAllConnections(); server.close(); });
   const block = bashBlocks(await reference("verification.md")).find((body) => body.startsWith("python3 - <<'PY'"));
   assert.ok(block, "documented Python viewer example exists");
+  let base = `http://127.0.0.1:${server.address().port}${basePath}`;
+  if (failure === "userinfo") base = base.replace("://", "://user@");
+  if (failure === "insecure-host") base = base.replace("127.0.0.1", "localhost");
   const source = block.slice("python3 - <<'PY'\n".length, -3)
-    .replace('"http://127.0.0.1:8765"', JSON.stringify(`http://127.0.0.1:${server.address().port}${basePath}`))
+    .replace('"/path/to/root.password"', JSON.stringify(join(root, fileName)))
+    .replace('"http://127.0.0.1:8765"', JSON.stringify(base))
     .replace('"/local/example"', '"/local/space & Юникод"');
   const guard = `import os, sys
 def forbid_writes(event, args):
+    if event == "subprocess.Popen":
+        raise RuntimeError("Viewer checks must read the selected credential without elevation")
     if event == "open" and args[0] != os.devnull and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
         raise RuntimeError("Viewer example must not write files")
 sys.addaudithook(forbid_writes)
 `;
   const args = ["-c", guard + source];
-  const result = await run("python3", args, {
-    cwd: root,
-    env: { PATH: `${root}:${process.env.PATH}`, FIXTURE_ROOT: root, FIXTURE_FAILURE: failure ?? "" },
-  });
-  assert.ok((await readdir(root)).includes("argv.json"), result.stderr);
-  const sudoArgs = JSON.parse(await readFile(join(root, "argv.json"), "utf8"));
-  assert.deepEqual(sudoArgs, ["cat", "/path/to/root.password"]);
-  assertNoSecrets(result, [...args, ...sudoArgs]);
-  assert.deepEqual((await readdir(root)).sort(), ["argv.json", "password", "sudo"]);
+  const result = await run("python3", args, { cwd: root });
+  assertNoSecrets(result, args);
+  assert.deepEqual(otherRequests, [], "login and session data must stay on the selected origin");
+  assert.deepEqual((await readdir(root)).sort(), failure === "symlink" ? ["link", "password"] : ["password"]);
   return { result, requests };
 }
 
@@ -173,7 +189,11 @@ for (const basePath of ["/proxy/ydb", "/proxy/ydb/"]) {
   });
 }
 
-for (const [failure, requestCount] of [["read", 0], ["login", 1], ["json", 2], ["timeout", 1]]) {
+for (const [failure, requestCount] of [
+  ["read", 0], ["wide", 0], ["symlink", 0], ["login", 1], ["json", 2], ["timeout", 1],
+  ["redirect-login", 1], ["foreign-origin", 2], ["other-route", 2], ["no-session", 1],
+  ["userinfo", 0], ["insecure-host", 0],
+]) {
   test(`viewer stops without exposing credentials on ${failure} failure`, async (t) => {
     const { result, requests } = await runViewer(t, { failure });
     assert.equal(result.code, 1, result.stderr);
@@ -194,7 +214,7 @@ async function credentialExamples() {
   for (const name of ["auth-hardening.md", "storage-migration.md"]) {
     for (const block of bashBlocks(await reference(name))) {
       if (!block.includes("password_input=$(mktemp)")) continue;
-      const inner = block.match(/-lc '([\s\S]*?)' <"\$password_input"/);
+      const inner = block.match(/-c '(\n[\s\S]*?)' <"\$password_input"/);
       assert.ok(inner, `container script in ${name}`);
       examples.push({
         name: `${name} ${examples.length + 1}`,
@@ -296,23 +316,31 @@ test("parallel container invocations have distinct credential directories", asyn
 
 test("complete host pipelines pass credentials through stdin and stop on reader failure", async (t) => {
   for (const example of await credentialExamples()) {
-    for (const readFailure of ["", "empty", "partial"]) {
+    const invalidBackups = example.source.includes("tools restore") ? ["incomplete", "linked-backup"] : [];
+    for (const readFailure of ["", "empty", "partial", "wide", "symlink", ...invalidBackups]) {
       const fixture = await shellFixture(t);
       await writeFile(join(fixture.root, "input.password"), password + "\n", { mode: 0o600 });
+      await mkdir(join(fixture.root, "dumps"), { mode: 0o700 });
+      const backup = join(fixture.root, "dumps", "fixture", "tenant");
+      await mkdir(backup, { recursive: true, mode: 0o700 });
+      if (readFailure === "incomplete") await writeFile(join(backup, "incomplete"), "");
+      if (readFailure === "linked-backup") await symlink(join(fixture.root, "keep"), join(backup, "link"));
+      if (readFailure === "wide") await chmod(join(fixture.root, "input.password"), 0o640);
+      if (readFailure === "symlink") await symlink("input.password", join(fixture.root, "link"));
       await writeFile(join(fixture.root, "record-args.py"), `import json, os, sys
 with open(os.environ["FIXTURE_ARGV"], "a") as report:
     report.write(json.dumps(sys.argv[1:]) + "\\n")
 `);
       const wrappers = `
 function sudo() {
-  python3 "$FIXTURE_ROOT/record-args.py" sudo "$@"
-  if [ "$1" = "cat" ]; then
-    if [ "$FIXTURE_READ_FAILURE" = "empty" ]; then return 23; fi
-    cat "$FIXTURE_ROOT/input.password"
-    if [ "$FIXTURE_READ_FAILURE" = "partial" ]; then return 23; fi
-  else
-    mkdir -p "\${!#}"
-  fi
+  python3 "$FIXTURE_ROOT/record-args.py" sudo
+  return 71
+}
+function cat() {
+  python3 "$FIXTURE_ROOT/record-args.py" cat "$@"
+  if [ "$FIXTURE_READ_FAILURE" = "empty" ]; then return 23; fi
+  command cat "$@"
+  if [ "$FIXTURE_READ_FAILURE" = "partial" ]; then return 23; fi
 }
 function docker() {
   python3 "$FIXTURE_ROOT/record-args.py" docker "$@"
@@ -320,7 +348,8 @@ function docker() {
   bash --noprofile --norc -c "$FIXTURE_PREFIX\${!#}"
 }
 `;
-      const block = example.block.replaceAll("/path/to/root.password", '"$FIXTURE_ROOT/input.password"')
+      const credential = readFailure === "symlink" ? "link" : "input.password";
+      const block = example.block.replaceAll("/path/to/root.password", join(fixture.root, credential))
         .replaceAll("/path/to/ydb-dump", '"$FIXTURE_ROOT/dumps"');
       const result = await run("bash", ["--noprofile", "--norc", "-c", wrappers + block], {
         cwd: fixture.root,
@@ -330,15 +359,31 @@ function docker() {
           FIXTURE_READ_FAILURE: readFailure,
         },
       });
-      assert.equal(result.code === 0, !readFailure, result.stderr);
+      assert.equal(result.code === 0, !readFailure, `${example.name}, ${readFailure || "success"}: ${result.stderr}`);
       const observations = await records(fixture.root);
       assert.equal(observations.length > 0, !readFailure);
       await assertCredentialContract(fixture.root, result, observations);
-      const calls = (await readFile(join(fixture.root, "argv.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
-      assert.ok(calls.some(([command]) => command === "sudo"));
-      assert.equal(calls.some(([command]) => command === "docker"), !readFailure);
+      const calls = await records(fixture.root, "argv.jsonl");
+      assert.equal(calls.some(([command]) => command === "sudo"), false);
+      assert.equal(calls.some(([command]) => command === "cat"), !["wide", "symlink"].includes(readFailure));
+      const docker = calls.filter(([command]) => command === "docker");
+      assert.equal(docker.length, readFailure ? 0 : 1);
+      if (!readFailure) {
+        const [args] = docker;
+        assert.ok(args.includes("--user"));
+        assert.equal(args[args.indexOf("--user") + 1], `${process.getuid()}:${process.getgid()}`);
+        if (args[1] === "run") {
+          assert.ok(args.includes("--read-only") && args.includes("--cap-drop=ALL"));
+          const mount = args[args.indexOf("--mount") + 1];
+          assert.ok(mount.startsWith(`type=bind,src=${fixture.root}/dumps/`));
+          const restore = example.source.includes("tools restore");
+          if (restore) assert.equal(mount, `type=bind,src=${backup},dst=/dump/tenant,readonly`);
+          else assert.match(mount, /,dst=\/dump$/);
+          assert.ok(args.includes(restore ? "container:ydb-recovery" : "container:ydb-local"));
+        }
+      }
       assertNoSecrets(result, calls.flat());
-      assert.ok((await readdir(fixture.root)).every((name) => ["keep", "cli.py", "report.jsonl", "argv.jsonl", "input.password", "record-args.py", "dumps"].includes(name)), "host temporary input was removed");
+      assert.ok((await readdir(fixture.root)).every((name) => ["keep", "cli.py", "report.jsonl", "argv.jsonl", "input.password", "record-args.py", "dumps", "link"].includes(name)), "host temporary input was removed");
     }
   }
 });

@@ -109,8 +109,8 @@ cp -R skills/local-ydb "$SKILLS_DIR/local-ydb"
 [Local YDB Toolkit on ClawHub](https://clawhub.ai/astandrik/skills/local-ydb) distributes
 the standalone `local-ydb` skill under MIT-0. It has its own version and does not
 install the npm MCP server. Review the [security audit](https://clawhub.ai/astandrik/skills/local-ydb/security-audit)
-before installation. Version 1.0.4 was flagged for review, including a TLS check
-that skips certificate verification and a restore example that needs an isolated target.
+for the version you intend to use. Check TLS trust, operator permissions and
+restore isolation before running any example against a deployment.
 
 With the [ClawHub CLI](https://docs.openclaw.ai/clawhub/cli), verify the current
 release before installing it. A failed verification stops this command.
