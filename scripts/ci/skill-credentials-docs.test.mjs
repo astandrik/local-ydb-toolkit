@@ -218,7 +218,10 @@ test("anonymous viewer probe checks only the chosen endpoint and prints only its
     let body = "";
     for await (const chunk of req) body += chunk;
     requests.push([req.method, req.url, body, req.headers.authorization, req.headers.cookie]);
-    res.writeHead(status, { Location: "/unexpected", "Set-Cookie": `ydb_session_id=${cookie}` });
+    res.writeHead(status, {
+      Location: "/unexpected",
+      "Set-Cookie": `ydb_session_id=${cookie}; Path=/; HttpOnly; Secure; SameSite=Strict`,
+    });
     res.end(password + token + cookie);
   });
   server.listen(0, "127.0.0.1");
@@ -227,7 +230,8 @@ test("anonymous viewer probe checks only the chosen endpoint and prints only its
   const port = server.address().port;
   const local = probe.replace('"127.0.0.1", 8765', `"127.0.0.1", ${port}`);
   assert.notEqual(local, probe);
-  for (status of [401, 200, 302, 503]) {
+  for (const code of [401, 200, 302, 503]) {
+    status = code;
     const result = await run("bash", ["--noprofile", "--norc", "-c", local]);
     assert.equal(result.code, status === 401 ? 0 : 1, result.stderr);
     assert.equal(result.stdout, `${status}\n`);
