@@ -2926,8 +2926,26 @@ describe("mutating operations", () => {
   });
 
   it.each([
+    "http://127.0.0.1:0",
+    "http://[::1]:000",
+    "https://monitoring.example.invalid:0/proxy",
+  ])("rejects viewer port zero before any command for %s", async (monitoringBaseUrl) => {
+    const executor = new RecordingExecutor();
+    const run = vi.spyOn(executor, "run").mockRejectedValue(new Error("Unexpected command"));
+    const ctx = createContext(undefined, executor, ConfigSchema.parse({
+      profiles: { default: { monitoringBaseUrl, rootPasswordFile: "/tmp/fixture/password" } }
+    }));
+    await expect(restartStack(ctx, { confirm: true })).rejects.toThrow(/viewer.*port/i);
+    await expect(ctx.client.viewerGet("/viewer/json/nodelist", true)).resolves.toMatchObject({ status: "error" });
+    await expect(ctx.client.viewerStatus("/viewer/json/whoami")).resolves.toBeNull();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ["http://127.0.0.1:8765", true],
+    ["http://127.0.0.1:80", true],
     ["http://[::1]:8765", true],
+    ["https://monitoring.example.invalid:443", true],
     ["https://monitoring.example.invalid", true],
     ["http://monitoring.example.invalid:8765", false],
   ] as const)("still plans restart for a permitted viewer at %s", async (monitoringBaseUrl, login) => {
