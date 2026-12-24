@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type RequestListener, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfigSchema, LocalYdbApiClient, resolveProfile } from "../src/index.js";
 
 const servers: Server[] = [];
@@ -45,15 +45,15 @@ async function client(base: string, password = "fixture-password") {
 describe("viewer JSON requests", () => {
   it.each(["nodelist", "tenantinfo", "capabilities", "tabletinfo"])(
     "keeps the session and query on the selected origin for %s", async (endpoint) => {
-      const password = 'example "quote" and \\slash';
+      const password = 'Пример "quote" and \\slash 🐝';
       const path = resource.replace("nodelist", endpoint);
       const requests: string[] = [];
       const base = await listen(async (req, res) => {
         requests.push(`${req.method} ${req.url}`);
         if (req.url === "/login") {
-          let body = "";
-          for await (const chunk of req) body += chunk;
-          if (body !== JSON.stringify({ user: "root", password })) return res.writeHead(401).end();
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) chunks.push(chunk);
+          if (Buffer.concat(chunks).toString() !== JSON.stringify({ user: "root", password })) return res.writeHead(401).end();
           return res.writeHead(200, { "Set-Cookie": session + "; Path=/; HttpOnly; Secure" }).end();
         }
         if (req.headers.cookie !== session) return res.writeHead(401).end();
@@ -106,6 +106,58 @@ describe("viewer JSON requests", () => {
     expect(requests).toEqual(expected);
     expect(result.status).toBe("error");
     expect(JSON.stringify(result)).not.toMatch(/synthetic-session|private password|fixture-password/);
+  });
+
+  it.each([
+    ["http://monitoring.example.invalid:8765", false],
+    ["http://10.0.0.8:8765", false],
+    ["http://localhost:8765", false],
+    ["http://127.0.0.1:8765", true],
+    ["http://[::1]:8765", true],
+    ["https://monitoring.example.invalid:8443", true],
+  ] as const)("checks the login transport before executing a command for %s", async (base, allowed) => {
+    const viewer = await client(base);
+    const run = vi.spyOn(viewer, "run").mockResolvedValue({
+      ok: true, command: "", stdout: "[]", stderr: "", exitCode: 0, timedOut: false,
+    });
+    expect((await viewer.viewerGet(resource, true)).status).toBe(allowed ? "ok" : "error");
+    expect(run).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    expect((await viewer.viewerGet(resource, false)).status).toBe("ok");
+  });
+
+  it("rejects malformed UTF-8 before login", async () => {
+    const calls: string[] = [];
+    const base = await listen((req, res) => {
+      calls.push(req.url ?? "");
+      res.writeHead(401).end();
+    });
+    const viewer = await client(base);
+    const file = viewer.profile.rootPasswordFile;
+    if (!file) throw new Error("Missing test credential");
+    await writeFile(file, Buffer.from([0xc3, 0x28]));
+    expect((await viewer.viewerGet(resource, true)).status).toBe("error");
+    expect(calls).toEqual([]);
+  });
+
+  it.each([200, 307])("bounds chunked HTTP %i bodies even without curl's size check", async (code) => {
+    const calls: string[] = [];
+    const base = await listen((req, res) => {
+      calls.push(req.url ?? "");
+      if (req.url !== resource) return res.end("{}");
+      res.writeHead(code, { "Transfer-Encoding": "chunked", Location: forwarded });
+      const chunk = Buffer.alloc(64 * 1024, " ");
+      for (let i = 0; i < 129; i++) res.write(chunk);
+      res.end("{}");
+    });
+    const viewer = await client(base);
+    const execute = viewer.run.bind(viewer);
+    // Older curl releases ignore --max-filesize for unknown-length bodies.
+    vi.spyOn(viewer, "run").mockImplementation((spec) => execute({
+      ...spec,
+      args: spec.args?.map((arg) => arg.replace("--max-filesize 8388608", "")),
+    }));
+    expect((await viewer.viewerGet(resource)).status).toBe("error");
+    expect(calls).toEqual([resource]);
   });
 
   it("checks anonymous forwarding without starting a session", async () => {

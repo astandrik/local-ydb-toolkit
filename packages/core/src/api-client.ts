@@ -383,7 +383,9 @@ export class LocalYdbApiClient {
 
   async viewerGet(pathAndQuery: string, authenticated = false): Promise<{ status: "ok" | "error"; data?: unknown; error?: string }> {
     const spec = viewerJsonCommand(this.profile, pathAndQuery, authenticated);
-    if (!spec) return { status: "error", error: "Invalid YDB viewer URL." };
+    if (!spec) {
+      return { status: "error", error: "Invalid YDB viewer URL. Login requires HTTPS or HTTP on 127.0.0.1 or ::1." };
+    }
     const result = await this.run(spec);
     if (!result.ok || result.timedOut) {
       return { status: "error", error: "YDB viewer request failed. Check the endpoint, credentials and redirect target." };
@@ -426,9 +428,14 @@ function viewerJsonCommand(profile: ResolvedLocalYdbProfile, pathAndQuery: strin
   const url = viewerUrl(profile, pathAndQuery);
   if (!url) return undefined;
   const passwordFile = authenticated ? profile.rootPasswordFile : undefined;
+  if (passwordFile && url.protocol === "http:" && !["127.0.0.1", "[::1]"].includes(url.hostname)) {
+    return undefined;
+  }
   const script = [
     "set -euo pipefail",
     "umask 077",
+    // Limit files at write time even on curl versions that trust Content-Length.
+    "ulimit -c 0 && ulimit -f 8192 || exit 1",
     "dir=$(mktemp -d) || exit 1",
     "trap 'rm -f -- \"$dir/session\" \"$dir/body\"; rmdir -- \"$dir\"' EXIT",
     "fetch() { curl -q --globoff --noproxy '*' --retry 0 --max-time 9 --max-filesize 8388608 -fsS \"$@\"; }",
@@ -436,12 +443,12 @@ function viewerJsonCommand(profile: ResolvedLocalYdbProfile, pathAndQuery: strin
   if (passwordFile) {
     // Encode on the selected host. Only the file path, never its contents, crosses SSH.
     const encodeLogin = [
-      "raw = STDIN.read(65537).to_s",
-      "abort if raw.bytesize > 65536 || raw.chomp.empty?",
+      "raw = STDIN.read(65537).to_s.force_encoding(Encoding::UTF_8)",
+      "abort if raw.bytesize > 65536 || !raw.valid_encoding? || raw.chomp.empty?",
       "print JSON.generate(user: ARGV.fetch(0), password: raw.chomp)",
     ].join("; ");
     script.push(
-      `payload=$(ruby -rjson -e ${shellQuote(encodeLogin)} -- ${shellQuote(profile.rootUser)} < ${shellQuote(passwordFile)})`,
+      `payload=$(ruby -rjson -e ${shellQuote(encodeLogin)} -- ${shellQuote(profile.rootUser)} < ${shellQuote(passwordFile)}) || exit 1`,
       `login=$(printf '%s' "$payload" | fetch -c "$dir/session" -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- ${shellQuote(url.origin + "/login")}) || exit 1`,
       "unset payload",
       "[[ $login == 200 ]] || exit 1",

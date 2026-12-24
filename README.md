@@ -372,7 +372,9 @@ expose private target configuration as context.
 ### Viewer redirects
 
 For authenticated viewer checks, verify the installed MCP version. The
-client in this source tree rejects login redirects. A viewer JSON read can
+client in this source tree requires HTTPS for viewer login except on
+`127.0.0.1` or `::1` on the target host. It rejects login redirects.
+For an SSH profile, loopback is on the SSH host. A viewer JSON read can
 follow one HTTP 307 to a numeric node on the same origin with the same
 endpoint and query. The 8 MiB limit applies to each viewer JSON response.
 The published `@astandrik/local-ydb-mcp@0.21.0` predates these checks.
