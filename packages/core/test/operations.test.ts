@@ -1357,6 +1357,8 @@ describe("mutating operations", () => {
     const response = await bootstrapRootDatabase(ctx, { confirm: true });
     expect(response.executed).toBe(true);
     expect(response.results?.at(-1)?.command).toContain("|| true");
+    expect(response.results?.at(-1)?.command).toContain("curl -q --globoff");
+    expect(response.results?.at(-1)?.command).not.toMatch(/--location| -[a-zA-Z]*L/);
   });
 
   it("keeps the tenant bootstrap viewer probe non-fatal", async () => {
@@ -1379,6 +1381,8 @@ describe("mutating operations", () => {
     const response = await withRunTimers(() => bootstrap(ctx, { confirm: true }));
     expect(response.executed).toBe(true);
     expect(response.results?.at(-1)?.command).toContain("|| true");
+    expect(response.results?.at(-1)?.command).toContain("curl -q --globoff");
+    expect(response.results?.at(-1)?.command).not.toMatch(/--location| -[a-zA-Z]*L/);
   });
 
   it("plans a background image pull without confirm=true", async () => {
