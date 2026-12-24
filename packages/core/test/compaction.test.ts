@@ -22,6 +22,8 @@ class Fixture extends ShellCommandExecutor {
   health = "GOOD";
   containerId = "a".repeat(64);
   directInstance?: string;
+  networkInfo?: Record<string, unknown>;
+  onActorRead?: () => void;
   inspectDelay?: Promise<unknown>;
   rows = {
     ds_groups: { Generation: 3, BoxId: "1", StoragePoolId: "2", AllocatedSize: 5000000000,
@@ -50,6 +52,7 @@ class Fixture extends ShellCommandExecutor {
       await this.inspectDelay;
       stdout = JSON.stringify({
         id: this.containerId, bindings: [{ HostIp: "127.0.0.1", HostPort: String(profile.ports.monitoring) }],
+        ...this.networkInfo,
       });
     } else if (command.includes("healthcheck")) stdout = JSON.stringify({ self_check_result: this.health });
     else if (command.includes("counters=vdisks")) stdout = JSON.stringify({ sensors: [
@@ -62,8 +65,10 @@ class Fixture extends ShellCommandExecutor {
       const direct = command.includes(`http://127.0.0.1:${profile.ports.monitoring}/viewer/`);
       const disk = direct && this.directInstance ? { ...this.disk, InstanceGuid: this.directInstance } : this.disk;
       stdout = JSON.stringify({ VDiskStateInfo: [disk] }) + "\n200";
-    } else if (command.includes(actor)) stdout = submit ? this.ack : this.page + "\n200";
-    else {
+    } else if (command.includes(actor)) {
+      if (!submit) this.onActorRead?.();
+      stdout = submit ? this.ack : this.page + "\n200";
+    } else {
       const row = Object.entries(this.rows).find(([name]) => command.includes(name));
       if (!row) throw Error("Unexpected command");
       stdout = JSON.stringify(row[1]) + "\n";
@@ -83,7 +88,97 @@ function setup() {
   return { ctx: createContext("default", executor, config), executor };
 }
 
+function privateSetup() {
+  const { ctx, executor } = setup();
+  const address = "172.20.2.7";
+  const endpoint = {
+    NetworkID: "b".repeat(64), EndpointID: "c".repeat(64),
+    IPAddress: address, IPAMConfig: { IPv4Address: address },
+  };
+  const url = "http://" + address + ":8765";
+  ctx.profile.monitoringBaseUrl = url;
+  executor.ack = "303\n" + url + actor;
+  const inspect = {
+    running: true, bindings: null, requested: [{ HostIp: "127.0.0.1", HostPort: "8765" }],
+    mode: ctx.profile.network, networks: { [ctx.profile.network]: endpoint },
+  };
+  executor.networkInfo = inspect;
+  return { ctx, executor, inspect, endpoint, url };
+}
+
 describe("FULL LogoBlobs compaction", () => {
+  it("uses the configured Docker address with an unpublished monitor and pins its endpoint", async () => {
+    const { ctx, executor, inspect, url } = privateSetup();
+    executor.networkInfo = { ...inspect, requested: null };
+    const plan = await compactVDisk(ctx, { groupId });
+    expect(plan).toMatchObject({ executed: false, outcome: "planned" });
+    expect(executor.requests).toHaveLength(0);
+    expect(executor.calls.filter(s => s.includes("/viewer/json/vdiskinfo"))).toHaveLength(1);
+    expect(executor.calls.some(s => s.includes("http://127.0.0.1:8765"))).toBe(false);
+    const result = await compactVDisk(ctx, { groupId, confirm: true, planId: plan.planId });
+    expect(result.outcome).toBe("submitted");
+    expect(executor.requests).toHaveLength(1);
+    expect(executor.requests[0]).toContain(url + actor + "&action=compact");
+    expect(JSON.stringify([plan, result])).not.toContain(url);
+  });
+
+  it.each([
+    { running: false },
+    { bindings: [{ HostIp: "0.0.0.0", HostPort: "8765" }] },
+    { requested: [{ HostIp: "", HostPort: "8765" }] },
+    { mode: "another" },
+    { networks: {} },
+  ])("rejects unsafe Docker monitoring without a login, case %#", async invalid => {
+    const { ctx, executor, inspect } = privateSetup();
+    executor.networkInfo = { ...inspect, ...invalid };
+    await expect(compactVDisk(ctx, { groupId })).rejects.toThrow(/container/);
+    expect(executor.calls).toHaveLength(1);
+  });
+
+  it.each([
+    (p: ReturnType<typeof privateSetup>) => { p.ctx.profile.monitoringBaseUrl = base; },
+    (p: ReturnType<typeof privateSetup>) => { p.ctx.profile.monitoringBaseUrl += "/proxy"; },
+    (p: ReturnType<typeof privateSetup>) => { p.ctx.profile.network = "elsewhere"; },
+    (p: ReturnType<typeof privateSetup>) => { p.endpoint.IPAMConfig.IPv4Address = "172.20.2.8"; },
+    (p: ReturnType<typeof privateSetup>) => { p.inspect.networks.extra = p.endpoint; },
+    (p: ReturnType<typeof privateSetup>) => {
+      p.endpoint.IPAMConfig.IPv4Address = p.endpoint.IPAddress = "172.32.0.1";
+      p.ctx.profile.monitoringBaseUrl = "http://172.32.0.1:8765";
+    },
+  ])("never sends credentials to an unverified private address, case %#", async change => {
+    const p = privateSetup();
+    change(p);
+    await expect(compactVDisk(p.ctx, { groupId })).rejects.toThrow(/container/);
+    expect(p.executor.calls).toHaveLength(1);
+  });
+
+  it.each([
+    { IPAMConfig: null },
+    { NetworkID: undefined },
+    { EndpointID: undefined },
+  ])("rejects incomplete Docker endpoint metadata before login, case %#", async invalid => {
+    const { ctx, executor, inspect, endpoint } = privateSetup();
+    executor.networkInfo = { ...inspect, networks: { [ctx.profile.network]: { ...endpoint, ...invalid } } };
+    await expect(compactVDisk(ctx, { groupId })).rejects.toThrow(/container/);
+    expect(executor.calls).toHaveLength(1);
+  });
+
+  it("invalidates a private plan if Docker reconnects the same IP", async () => {
+    const { ctx, executor, endpoint } = privateSetup();
+    const { planId } = await compactVDisk(ctx, { groupId });
+    endpoint.EndpointID = "d".repeat(64);
+    await expect(compactVDisk(ctx, { groupId, confirm: true, planId })).rejects.toThrow(/stale/);
+    expect(executor.requests).toHaveLength(0);
+  });
+
+  it("rechecks the private attachment after reading the actor and before submission", async () => {
+    const { ctx, executor, endpoint } = privateSetup();
+    const { planId } = await compactVDisk(ctx, { groupId });
+    executor.onActorRead = () => { endpoint.NetworkID = "e".repeat(64); };
+    await expect(compactVDisk(ctx, { groupId, confirm: true, planId })).rejects.toThrow(/network changed/);
+    expect(executor.requests).toHaveLength(0);
+  });
+
   it("binds an idle plan to the reviewed target, rechecks it, and submits only once", async () => {
     const { ctx, executor } = setup();
     const planned = await compactVDisk(ctx, { groupId });

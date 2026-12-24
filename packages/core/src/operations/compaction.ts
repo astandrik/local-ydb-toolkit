@@ -119,7 +119,7 @@ export async function compactVDisk(
 async function checkAndSubmit(
   ctx: ToolkitContext,
   options: CompactVDiskOptions,
-  container: { id: string; base: URL },
+  container: Awaited<ReturnType<typeof inspectVDiskContainer>>,
 ): Promise<CompactVDiskResponse> {
   const { groupId } = options;
   const confirmed = options.confirm === true;
@@ -138,6 +138,7 @@ async function checkAndSubmit(
   const planId = createHash("sha256").update(JSON.stringify([
     "FULL", "LogoBlobs", profile.name, profile.mode, profile.ssh?.host, profile.ssh?.port,
     profile.staticContainer, container.id, profile.monitoringBaseUrl, target, pdiskGuid, monitor.incarnation,
+    ...(container.attachment ? [profile.network, container.attachment] : []),
   ])).digest("hex");
   const plan: OperationPlan = {
     risk: "high",
@@ -156,6 +157,12 @@ async function checkAndSubmit(
       summary: "VDisk is idle. Review this plan before supplying its planId and confirm=true." };
   }
   if (options.planId !== planId) throw new Error("VDisk target changed or planId is stale. Review a new plan.");
+  if (container.attachment) {
+    const current = await inspectVDiskContainer(ctx, options.signal);
+    if (current.id !== container.id || current.attachment !== container.attachment || current.base.href !== container.base.href) {
+      throw new Error("VDisk network changed during confirmation. Review a new plan.");
+    }
+  }
   options.signal?.throwIfAborted();
   let accepted = false;
   try {
