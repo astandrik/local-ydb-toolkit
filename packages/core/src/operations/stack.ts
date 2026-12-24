@@ -1,4 +1,5 @@
 import { bash, shellQuote, type CommandResult, type CommandSpec } from "../api-client.js";
+import { requireNodeViewerTransport } from "../viewer-transport.js";
 import { requireInventory } from "./checks.js";
 import {
   commandForDynamicEnsureRun,
@@ -30,6 +31,7 @@ import type {
 } from "./types.js";
 
 export async function bootstrap(ctx: ToolkitContext, options: MutatingOptions = {}): Promise<OperationResponse> {
+  requireNodeViewerTransport(ctx.profile);
   const plans = configuredDynamicNodePlans(ctx.profile);
   const baseSpecs = [
     ensureImagePresentSpec(ctx.profile.image),
@@ -259,6 +261,7 @@ function canContinueAfterTenantRemoveFailureDuringTeardown(
 }
 
 export async function restartStack(ctx: ToolkitContext, options: MutatingOptions = {}): Promise<RestartStackResponse> {
+  requireNodeViewerTransport(ctx.profile);
   const inventory = await requireInventory(ctx);
   const plans = configuredDynamicNodePlans(ctx.profile);
   const drift = classifyDynamicTopologyDrift(ctx.profile, inventory.containers);

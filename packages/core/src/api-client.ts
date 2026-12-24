@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { redactCommand, redactText } from "./auth.js";
 import { pathRedactions } from "./redactions.js";
 import type { ResolvedLocalYdbProfile } from "./validation.js";
+import { invalidViewerUrl, viewerBaseUrl } from "./viewer-transport.js";
 
 export interface CommandSpec {
   command: string;
@@ -384,7 +385,7 @@ export class LocalYdbApiClient {
   async viewerGet(pathAndQuery: string, authenticated = false): Promise<{ status: "ok" | "error"; data?: unknown; error?: string }> {
     const spec = viewerJsonCommand(this.profile, pathAndQuery, authenticated);
     if (!spec) {
-      return { status: "error", error: "Invalid YDB viewer URL. Login requires HTTPS or HTTP on 127.0.0.1 or ::1." };
+      return { status: "error", error: invalidViewerUrl };
     }
     const result = await this.run(spec);
     if (!result.ok || result.timedOut) {
@@ -415,22 +416,18 @@ function assertDockerCommandSucceeded(result: CommandResult, operation: string):
   }
 }
 
-function viewerUrl(profile: ResolvedLocalYdbProfile, pathAndQuery: string): URL | undefined {
-  const base = new URL(profile.monitoringBaseUrl);
-  if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || /[?#]/.test(base.href) ||
-      !/^\/viewer\/json\/[a-zA-Z0-9_-]+(?:\?[^#\s\\]*)?$/.test(pathAndQuery)) {
+function viewerUrl(profile: ResolvedLocalYdbProfile, pathAndQuery: string, authenticated = false): URL | undefined {
+  const base = viewerBaseUrl(profile, authenticated);
+  if (!base || !/^\/viewer\/json\/[a-zA-Z0-9_-]+(?:\?[^#\s\\]*)?$/.test(pathAndQuery)) {
     return undefined;
   }
   return new URL(base.href.replace(/\/+$/, "") + pathAndQuery);
 }
 
 function viewerJsonCommand(profile: ResolvedLocalYdbProfile, pathAndQuery: string, authenticated: boolean): CommandSpec | undefined {
-  const url = viewerUrl(profile, pathAndQuery);
-  if (!url) return undefined;
   const passwordFile = authenticated ? profile.rootPasswordFile : undefined;
-  if (passwordFile && url.protocol === "http:" && !["127.0.0.1", "[::1]"].includes(url.hostname)) {
-    return undefined;
-  }
+  const url = viewerUrl(profile, pathAndQuery, Boolean(passwordFile));
+  if (!url) return undefined;
   const script = [
     "set -euo pipefail",
     "umask 077",
@@ -452,13 +449,30 @@ function viewerJsonCommand(profile: ResolvedLocalYdbProfile, pathAndQuery: strin
       `login=$(printf '%s' "$payload" | fetch -c "$dir/session" -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- ${shellQuote(url.origin + "/login")}) || exit 1`,
       "unset payload",
       "[[ $login == 200 ]] || exit 1",
-      "awk -F '\\t' 'NF == 7 && length($6) && length($7) { found = 1 } END { exit !found }' \"$dir/session\"",
+      // The curl jar can also contain proxy cookies. Require a live YDB session
+      // for each path, including the node route after a redirect.
+      `origin=${shellQuote(url.origin)}`,
+      "has_ydb_session() {",
+      '  local path=${1#"$origin"}',
+      "  awk -F '\\t' -v path=\"${path%%\\?*}\" -v now=\"$(date +%s)\" '",
+      '    $6 == "ydb_session_id" && ($5 == 0 || $5 > now) {',
+      '      prefix = $3 (substr($3, length($3)) == "/" ? "" : "/")',
+      '      if (path != $3 && index(path, prefix) != 1) next',
+      '      matches++',
+      '      value = $7',
+      '      gsub(/^[[:space:]]*"?|"?[[:space:]]*$/, "", value)',
+      '      valid = value ~ /[^[:space:]]/',
+      "    } END { exit !(matches == 1 && valid) }' \"$dir/session\"",
+      "}",
     );
   }
   // YDB forwards one GET to /node/<id> plus the original URI. Build the only
   // permitted follow-up from the trusted origin and query, never from Location.
   script.push(
-    `read_viewer() { fetch ${passwordFile ? '-b "$dir/session" ' : ""}-o "$dir/body" -w '%{http_code}:%{redirect_url}' "$1"; }`,
+    "read_viewer() {",
+    ...(passwordFile ? ['  has_ydb_session "$1" || return 1'] : []),
+    `  fetch ${passwordFile ? '-b "$dir/session" ' : ""}-o "$dir/body" -w '%{http_code}:%{redirect_url}' "$1"`,
+    "}",
     `result=$(read_viewer ${shellQuote(url.href)}) || exit 1`,
     "if [[ $result == 307:* ]]; then",
     `  prefix=${shellQuote(url.origin + "/node/")}`,

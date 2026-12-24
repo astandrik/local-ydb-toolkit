@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { LocalYdbApiClient, type CommandResult } from "../api-client.js";
 import { ConfigSchema, sanitizeTenantName, type ResolvedLocalYdbProfile } from "../validation.js";
+import { requireNodeViewerTransport } from "../viewer-transport.js";
 import { applyAuthHardening, prepareAuthConfig, writeDynamicNodeAuthConfig } from "./auth-operations.js";
 import { inventory, requireInventory } from "./checks.js";
 import { addDynamicNodes } from "./dynamic-nodes.js";
@@ -232,6 +233,7 @@ export async function upgradeVersion(
     throw new Error("Automatic version upgrade requires a file-backed local-ydb config path so the upgraded profile image can be persisted.");
   }
 
+  requireNodeViewerTransport(ctx.profile);
   const authReapplyPlanned = requiresAuthReapply(ctx.profile);
   const dumpName = options.dumpName ?? buildUpgradeDumpName(ctx.profile, sourceImage, version);
   const profileImageUpdate = plannedProfileImageUpdate(ctx.configPath, ctx.profile.name, sourceImage, targetImage);

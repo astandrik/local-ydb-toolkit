@@ -7,6 +7,11 @@ export interface InspectedDynamicNodePorts {
   icPort?: number;
 }
 
+export function readViewerNodeList(ctx: ToolkitContext) {
+  const database = encodeURIComponent(ctx.profile.tenantPath);
+  return ctx.client.viewerGet(`/viewer/json/nodelist?database=${database}&enums=true&type=any`, Boolean(ctx.profile.rootPasswordFile));
+}
+
 export async function inspectDynamicNodePorts(
   ctx: ToolkitContext,
   containers: string[]

@@ -1,6 +1,7 @@
 import { dirname } from "node:path";
 import { bash, shellQuote, type CommandResult, type CommandSpec } from "../api-client.js";
 import { pathRedactions } from "../redactions.js";
+import { requireNodeViewerTransport } from "../viewer-transport.js";
 import { commandForStaticCompatibilityCheck, createTenantSpec, dynamicNodeStartSpecs, waitForYdbCli } from "./commands.js";
 import { configuredDynamicNodePlans, startDynamicNodePlans } from "./dynamic-node-topology.js";
 import { planOnly, runCommandSpecs, runMutating } from "./execution.js";
@@ -16,6 +17,7 @@ export async function applyAuthHardening(
   if (!configHostPath) {
     return planOnly(ctx, "Auth hardening requires configHostPath for the prepared YDB config.", "high", [], ["No changes."], ["Provide a reviewed configHostPath."]);
   }
+  requireNodeViewerTransport(ctx.profile);
   const targetCommand = commandForStaticGeneratedConfigPath(ctx.profile.staticContainer);
   const plans = configuredDynamicNodePlans(ctx.profile);
   const preDynamicSpecs: CommandSpec[] = [

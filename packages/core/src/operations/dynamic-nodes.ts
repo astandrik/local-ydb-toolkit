@@ -1,4 +1,5 @@
 import { bash, shellQuote, type CommandResult, type CommandSpec } from "../api-client.js";
+import { requireNodeViewerTransport } from "../viewer-transport.js";
 import { nodesCheck, requireInventory } from "./checks.js";
 import { commandForStaticCompatibilityCheck, dynamicNodeStartSpecs, waitForYdbCli } from "./commands.js";
 import {
@@ -6,8 +7,9 @@ import {
   configuredDynamicNodePlans,
   startDynamicNodePlans
 } from "./dynamic-node-topology.js";
-import { inspectDynamicNodePorts } from "./dynamic-node-inspect.js";
+import { inspectDynamicNodePorts, readViewerNodeList } from "./dynamic-node-inspect.js";
 import {
+  assertPort,
   assertPositiveInteger,
   delay,
   extraDynamicNodeTarget,
@@ -25,6 +27,7 @@ import type {
 } from "./types.js";
 
 export async function addDynamicNodes(ctx: ToolkitContext, options: AddDynamicNodesOptions = {}): Promise<AddDynamicNodesResponse> {
+  requireNodeViewerTransport(ctx.profile);
   const plans = additionalDynamicNodePlans(ctx.profile, options);
   const configuredPlans = configuredDynamicNodePlans(ctx.profile);
   const beforeRunSpecs = [
@@ -63,7 +66,12 @@ export async function addDynamicNodes(ctx: ToolkitContext, options: AddDynamicNo
 }
 
 export async function removeDynamicNodes(ctx: ToolkitContext, options: RemoveDynamicNodesOptions = {}): Promise<RemoveDynamicNodesResponse> {
-  const targets = await removableDynamicNodeTargets(ctx, options);
+  requireNodeViewerTransport(ctx.profile);
+  const targets = (await removableDynamicNodeTargets(ctx, options)).map((target) => {
+    if (target.icPort === undefined) throw new Error(`Cannot verify the IC port for ${target.container} before removal.`);
+    assertPort(target.icPort);
+    return { ...target, icPort: target.icPort };
+  });
   const specs = targets.map((target) => bash(`docker rm -f ${shellQuote(target.container)}`, {
     timeoutMs: 60_000,
     description: `Remove dynamic tenant node ${target.container}`
@@ -106,13 +114,18 @@ export async function removeDynamicNodes(ctx: ToolkitContext, options: RemoveDyn
     if (!result.ok) {
       return removeDynamicNodesResponse(ctx, targets, nodeChecks, results, rollback, verification, completedNodes);
     }
-    const icPort = target.icPort;
-    if (typeof icPort === "number") {
-      const check = await waitForDynamicNodePortAbsence(ctx, { ...target, icPort });
-      nodeChecks.push(check);
-      if (!check.ok) {
-        return removeDynamicNodesResponse(ctx, targets, nodeChecks, results, rollback, verification, completedNodes);
-      }
+    const check = await waitForDynamicNodePortAbsence(ctx, target);
+    nodeChecks.push(check);
+    if (!check.ok) {
+      results.push({
+        command: `verify absence of ${target.container} IC port ${target.icPort}`,
+        exitCode: 1,
+        timedOut: false,
+        ok: false,
+        stdout: "",
+        stderr: check.error ?? "Could not verify node removal."
+      });
+      return removeDynamicNodesResponse(ctx, targets, nodeChecks, results, rollback, verification, completedNodes);
     }
     completedNodes += 1;
   }
@@ -259,10 +272,16 @@ async function waitForDynamicNodePortAbsence(ctx: ToolkitContext, target: Dynami
   let observedPorts: number[] = [];
   let error: string | undefined;
   for (let attempt = 1; attempt <= 5; attempt += 1) {
-    const check = await nodesCheck(ctx);
-    observedPorts = observedNodePorts(check.nodes);
-    error = check.error;
-    if (!observedPorts.includes(target.icPort)) {
+    // YDB also returns HTTP 200 with [] when node discovery fails. The primary should remain.
+    const response = await readViewerNodeList(ctx).catch(() => undefined);
+    const nodes = response?.status === "ok" && Array.isArray(response.data) ? response.data : undefined;
+    observedPorts = nodes ? observedNodePorts(nodes) : [];
+    if (!nodes?.length || observedPorts.length !== nodes.length ||
+        observedPorts.some((port) => !Number.isInteger(port) || port < 1 || port > 65535)) {
+      error = "Could not read a complete viewer/json/nodelist with valid IC ports.";
+    } else if (observedPorts.includes(target.icPort)) {
+      error = `IC port ${target.icPort} is still present in viewer/json/nodelist.`;
+    } else {
       return { container: target.container, icPort: target.icPort, ok: true, attempts: attempt, observedPorts };
     }
     if (attempt < 5) {

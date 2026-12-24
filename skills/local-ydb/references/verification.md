@@ -61,6 +61,18 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
+def open_viewer(url):
+    request = urllib.request.Request(url)
+    cookies.add_cookie_header(request)
+    sessions = []
+    for pair in request.get_header("Cookie", "").split(";"):
+        name, _, value = pair.strip().partition("=")
+        if name == "ydb_session_id":
+            sessions.append(value.strip().strip('"').strip())
+    if len(sessions) != 1 or not sessions[0]:
+        raise ValueError("Missing or ambiguous YDB session for this viewer path")
+    return opener.open(request, timeout=10)
+
 def read_viewer(endpoint):
     options = {
         "capabilities": {},
@@ -71,7 +83,7 @@ def read_viewer(endpoint):
     route = "/viewer/json/" + endpoint
     url = base_url + route + "?" + query
     try:
-        result = opener.open(url, timeout=10)
+        result = open_viewer(url)
     except urllib.error.HTTPError as error:
         with error:
             locations = error.headers.get_all("Location", [])
@@ -83,7 +95,7 @@ def read_viewer(endpoint):
                     or target.query != query or target.fragment):
                 raise ValueError("Unexpected viewer redirect")
         # A second hop is never followed.
-        result = opener.open(target.geturl(), timeout=10)
+        result = open_viewer(target.geturl())
     with result:
         if result.status != 200:
             raise ValueError("Unexpected viewer status")
@@ -127,7 +139,7 @@ try:
         ),
         timeout=10,
     ) as response:
-        if response.status != 200 or not list(cookies):
+        if response.status != 200:
             raise ValueError("Login did not establish a session")
 
     capabilities = read_viewer("capabilities")
@@ -158,7 +170,9 @@ PY
 ```
 
 Resolve `/login` from the monitoring origin and keep the configured prefix on viewer
-requests. The login field is `user`. Reject login redirects and missing sessions.
+requests. The login field is `user`. Reject login redirects. A 200 response
+or a proxy cookie alone does not establish a YDB session. Require exactly one nonempty
+`ydb_session_id` cookie applicable to each viewer request.
 A viewer GET may follow one HTTP 307 on the same origin to
 `/node/<id>/viewer/json/<endpoint>` with the original endpoint and entire
 query unchanged. This includes the selected database and every filter.

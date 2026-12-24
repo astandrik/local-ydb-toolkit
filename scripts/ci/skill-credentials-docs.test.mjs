@@ -107,7 +107,14 @@ async function runViewer(t, { failure, secret = password, basePath = "/", tablet
         response.writeHead(401);
         response.end(password + token + cookie);
       } else {
-        response.writeHead(200, { "Set-Cookie": `ydb_session_id=${cookie}; Path=/; HttpOnly` });
+        const session = {
+          "proxy-cookie": "proxy_session=fixture; Path=/",
+          "empty-cookie": "ydb_session_id=; Path=/",
+          "blank-cookie": 'ydb_session_id="   "; Path=/',
+          "wrong-cookie-path": `ydb_session_id=${cookie}; Path=/other`,
+          "scoped-cookie": `ydb_session_id=${cookie}; Path=/viewer`,
+        }[failure] ?? `ydb_session_id=${cookie}; Path=/`;
+        response.writeHead(200, { "Set-Cookie": session + "; HttpOnly" });
         response.end();
       }
     } else if (failure === "slow-body") {
@@ -222,6 +229,8 @@ for (const basePath of ["/proxy/ydb", "/proxy/ydb/"]) {
 for (const [failure, requestCount] of [
   ["read", 0], ["wide", 0], ["symlink", 0], ["login", 1], ["json", 2], ["timeout", 1],
   ["redirect-login", 1], ["foreign-origin", 2], ["other-route", 2], ["no-session", 1],
+  ["proxy-cookie", 1], ["empty-cookie", 1], ["wrong-cookie-path", 1], ["scoped-cookie", 2],
+  ["blank-cookie", 1],
   ["changed-database", 2], ["missing-database", 2], ["added-query", 2], ["switched-endpoint", 2],
   ["second-hop", 3], ["slow-body", 2], ["oversized", 2],
   ["userinfo", 0], ["insecure-host", 0], ["missing-port", 0],
@@ -234,6 +243,43 @@ for (const [failure, requestCount] of [
     assert.match(result.stderr, /Authenticated viewer verification failed/);
   });
 }
+
+test("viewer checks all applicable secure cookies before opening the request", async () => {
+  const block = bashBlocks(await reference("verification.md")).find((body) => body.includes("def open_viewer("));
+  const helper = block?.match(/def open_viewer\(url\):[\s\S]*?\n\n/)?.[0];
+  assert.ok(helper, "documented viewer session check exists");
+  const input = `import http.cookiejar
+import urllib.request
+from email.message import Message
+from unittest.mock import Mock
+
+${helper}
+base = "https://monitoring.example.invalid"
+for extra, allowed in [
+    ("ydb_session_id=second; Path=/viewer", False),
+    ("ydb_session_id=; Path=/viewer", False),
+    ("ydb_session_id=other; Path=/unrelated", True),
+    ("proxy_session=fixture; Path=/", True),
+]:
+    cookies = http.cookiejar.CookieJar()
+    headers = Message()
+    headers.add_header("Set-Cookie", "ydb_session_id=fixture; Path=/; Secure; HttpOnly")
+    headers.add_header("Set-Cookie", extra + "; Secure; HttpOnly")
+    cookies.extract_cookies(Mock(info=lambda: headers), urllib.request.Request(base + "/login"))
+    opener = Mock()
+    try:
+        open_viewer(base + "/viewer/json/nodelist")
+    except ValueError:
+        if allowed:
+            raise
+    if allowed:
+        opener.open.assert_called_once()
+    else:
+        opener.open.assert_not_called()
+`;
+  const result = await run("python3", ["-I", "-"], { input });
+  assert.equal(result.code, 0, result.stderr);
+});
 
 test("viewer rejects an empty password before login", async (t) => {
   const { result, requests } = await runViewer(t, { secret: "" });

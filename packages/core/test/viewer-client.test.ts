@@ -67,6 +67,60 @@ describe("viewer JSON requests", () => {
   );
 
   it.each([
+    ["proxy only", "proxy_session=fixture; Path=/"],
+    ["empty YDB session", "ydb_session_id=; Path=/"],
+    ["quoted whitespace", 'ydb_session_id="   "; Path=/'],
+    ["cookie for another path", session + "; Path=/other"],
+    ["expired session", session + "; Path=/; Max-Age=0"],
+  ])("rejects a 200 login with %s before the viewer request", async (_label, value) => {
+    const calls: string[] = [];
+    const base = await listen((req, res) => {
+      calls.push(req.url ?? "");
+      if (req.url === "/login") res.setHeader("Set-Cookie", value + "; HttpOnly; Secure");
+      res.end("{}");
+    });
+    const result = await (await client(base)).viewerGet(resource, true);
+    expect(result.status).toBe("error");
+    expect(calls).toEqual(["/login"]);
+    expect(JSON.stringify(result)).not.toContain("synthetic-session");
+  });
+
+  it.each([
+    ["overlapping valid sessions", "ydb_session_id=second; Path=/viewer", false],
+    ["overlapping empty session", "ydb_session_id=; Path=/viewer", false],
+    ["disjoint sessions", "ydb_session_id=other; Path=/other", true],
+    ["additional proxy cookie", "proxy_session=fixture; Path=/", true],
+  ] as const)("checks the number of applicable YDB cookies with %s", async (_label, extra, allowed) => {
+    const calls: string[] = [];
+    const base = await listen((req, res) => {
+      calls.push(req.url ?? "");
+      if (req.url === "/login") {
+        res.setHeader("Set-Cookie", [session + "; Path=/; HttpOnly; Secure", extra + "; HttpOnly; Secure"]);
+      } else if (!req.headers.cookie?.split("; ").includes(session)) {
+        return res.writeHead(401).end();
+      }
+      res.end("{}");
+    });
+    const viewer = await client(base);
+    expect((await viewer.viewerGet(resource, true)).status).toBe(allowed ? "ok" : "error");
+    expect(calls).toEqual(allowed ? ["/login", resource] : ["/login"]);
+  });
+
+  it("does not follow a node redirect outside the YDB session path", async () => {
+    const calls: string[] = [];
+    const base = await listen((req, res) => {
+      calls.push(req.url ?? "");
+      if (req.url === "/login") {
+        return res.writeHead(200, { "Set-Cookie": session + "; Path=/viewer; HttpOnly; Secure" }).end();
+      }
+      if (req.url === resource && req.headers.cookie === session) return res.writeHead(307, { Location: forwarded }).end();
+      res.end("{}");
+    });
+    expect((await (await client(base)).viewerGet(resource, true)).status).toBe("error");
+    expect(calls).toEqual(["/login", resource]);
+  });
+
+  it.each([
     ["port", "foreign"], ["login", "foreign"], ["changed endpoint", forwarded.replace("nodelist", "tenantinfo")],
     ["lost query", forwarded.split("?")[0]], ["changed tenant", forwarded.replace("example", "other")],
     ["added filter", forwarded + "&database=other"], ["second hop", forwarded],

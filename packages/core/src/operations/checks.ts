@@ -1,6 +1,7 @@
 import type { CommandResult, DockerContainerSummary } from "../api-client.js";
 import { waitForYdbCli, ydbCli, ydbdAdmin, ydbRootCli } from "./commands.js";
 import { probeDockerRuntime } from "./docker-runtime.js";
+import { readViewerNodeList } from "./dynamic-node-inspect.js";
 import { collectGraphShardTabletIds, publicProfile, readPath } from "./helpers.js";
 import { capText, normalizeMaxOutputBytes } from "./output.js";
 import type {
@@ -530,7 +531,7 @@ function issueTypes(issues: unknown[]): string[] {
 export async function nodesCheck(ctx: ToolkitContext) {
   const database = encodeURIComponent(ctx.profile.tenantPath);
   const authenticated = Boolean(ctx.profile.rootPasswordFile);
-  const response = await ctx.client.viewerGet(`/viewer/json/nodelist?database=${database}&enums=true&type=any`, authenticated);
+  const response = await readViewerNodeList(ctx);
   const tenantInfo = await ctx.client.viewerGet(`/viewer/json/tenantinfo?database=${database}&path=${database}&tablets=false&storage=false&memory=false`, authenticated);
   const hasNodeArray = response.status === "ok" && Array.isArray(response.data);
   const nodes: unknown[] = hasNodeArray ? response.data as unknown[] : [];
