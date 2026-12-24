@@ -513,7 +513,7 @@ export const toolDefinitions = [
     group: "dynamic nodes",
     name: "local_ydb_remove_dynamic_nodes",
     description:
-      "Check the viewer transport and resolve every selected IC port before removing any dynamic tenant suffix node. Remove one at a time and require a successful nodelist read confirming port absence before continuing. Without containers, nodeIds, or startIndex, only one-off suffixes above profile.dynamicNodeCount are eligible and the highest suffix is removed first. Explicit selectors or startIndex may remove a configured suffix and create drift that bootstrap or restart restores. Rollback guidance uses bootstrap/restart for configured nodes and add_dynamic_nodes with matching suffixes and ports for one-off nodes. The primary dynamicContainer is always protected.",
+      "Check the viewer transport and resolve every selected IC port before removing any dynamic tenant suffix node. Remove one at a time and require a successful nonempty nodelist read confirming port absence before continuing. Without containers, nodeIds, or startIndex, only one-off suffixes above profile.dynamicNodeCount are eligible and the highest suffix is removed first. Explicit selectors or startIndex may remove a configured suffix and create drift that bootstrap or restart restores. Rollback guidance uses bootstrap/restart for configured nodes and add_dynamic_nodes with matching suffixes and ports for one-off nodes. The primary dynamicContainer is always protected.",
     inputSchema: removeDynamicNodesSchema(),
     annotations: mutatingAnnotations({ destructive: true }),
     handler: withContext(RemoveDynamicNodesArgs, (context, parsed) =>

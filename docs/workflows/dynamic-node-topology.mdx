@@ -96,8 +96,8 @@ node from the profile. Removal rollback therefore names
 targets; a mixed selection returns both instructions.
 
 Every selected container must have a known IC port before removal begins.
-After each removal, the tool checks the port against a successful
-`nodelist` response. A failed request or malformed list cannot establish
+After each removal, the tool checks the port against a successful, nonempty
+`nodelist` response. A failed request or an empty or malformed list cannot establish
 absence, even when `tenantinfo` reports live nodes. After five unsuccessful
 reads the batch stops. Check the actual state before retrying because
 earlier removals are not rolled back.

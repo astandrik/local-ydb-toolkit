@@ -2951,10 +2951,11 @@ describe("mutating operations", () => {
     return { executor, ctx };
   }
 
-  it.each(["failed", "non-array", "malformed port", "still present"])(
+  it.each(["failed", "empty", "non-array", "malformed port", "still present"])(
     "does not verify removal or touch a second node when nodelist is %s", async (scenario) => {
       const { executor, ctx } = removalFixture();
       const samples: Record<string, unknown> = {
+        "empty": [],
         "non-array": {},
         "malformed port": [{ Port: 19002 }, { Port: "19004" }],
         "still present": [{ Port: 19004 }],
@@ -2980,10 +2981,11 @@ describe("mutating operations", () => {
     ctx.client.viewerGet = async (path) => {
       if (path.includes("tenantinfo")) return { status: "ok", data: { TenantInfo: [{ AliveNodes: 1 }] } };
       if (++reads === 1) return { status: "error", error: "viewer read failed" };
+      if (reads === 2) return { status: "ok", data: [] };
       return { status: "ok", data: [{ Port: 19002 }] };
     };
     const result = await withRunTimers(() => removeDynamicNodes(ctx, { confirm: true }));
-    expect(result.nodeChecks).toMatchObject([{ icPort: 19004, ok: true, attempts: 2, observedPorts: [19002] }]);
+    expect(result.nodeChecks).toMatchObject([{ icPort: 19004, ok: true, attempts: 3, observedPorts: [19002] }]);
     expect(executor.commands.filter((c) => c.includes("docker rm"))).toHaveLength(1);
     expect(executor.commands.join("\n")).toContain("scheme ls");
   });

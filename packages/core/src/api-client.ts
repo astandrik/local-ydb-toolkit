@@ -455,10 +455,14 @@ function viewerJsonCommand(profile: ResolvedLocalYdbProfile, pathAndQuery: strin
       "has_ydb_session() {",
       '  local path=${1#"$origin"}',
       "  awk -F '\\t' -v path=\"${path%%\\?*}\" -v now=\"$(date +%s)\" '",
-      '    $6 == "ydb_session_id" && $7 != "" && $7 != "\\"\\"" && ($5 == 0 || $5 > now) {',
+      '    $6 == "ydb_session_id" && ($5 == 0 || $5 > now) {',
       '      prefix = $3 (substr($3, length($3)) == "/" ? "" : "/")',
-      '      if (path == $3 || index(path, prefix) == 1) found = 1',
-      "    } END { exit !found }' \"$dir/session\"",
+      '      if (path != $3 && index(path, prefix) != 1) next',
+      '      matches++',
+      '      value = $7',
+      '      gsub(/^[[:space:]]*"?|"?[[:space:]]*$/, "", value)',
+      '      valid = value ~ /[^[:space:]]/',
+      "    } END { exit !(matches == 1 && valid) }' \"$dir/session\"",
       "}",
     );
   }

@@ -272,11 +272,11 @@ async function waitForDynamicNodePortAbsence(ctx: ToolkitContext, target: Dynami
   let observedPorts: number[] = [];
   let error: string | undefined;
   for (let attempt = 1; attempt <= 5; attempt += 1) {
-    // tenantinfo can establish liveness, but only nodelist can prove port absence.
+    // YDB also returns HTTP 200 with [] when node discovery fails. The primary should remain.
     const response = await readViewerNodeList(ctx).catch(() => undefined);
     const nodes = response?.status === "ok" && Array.isArray(response.data) ? response.data : undefined;
     observedPorts = nodes ? observedNodePorts(nodes) : [];
-    if (!nodes || observedPorts.length !== nodes.length ||
+    if (!nodes?.length || observedPorts.length !== nodes.length ||
         observedPorts.some((port) => !Number.isInteger(port) || port < 1 || port > 65535)) {
       error = "Could not read a complete viewer/json/nodelist with valid IC ports.";
     } else if (observedPorts.includes(target.icPort)) {

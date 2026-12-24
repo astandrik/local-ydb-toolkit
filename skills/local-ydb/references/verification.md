@@ -41,7 +41,6 @@ Never print the login body, enable HTTP debug logging or save the cookie jar.
 python3 - <<'PY'
 import http.cookiejar
 import http.client
-import http.cookies
 import json
 import os
 import re
@@ -65,9 +64,13 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 def open_viewer(url):
     request = urllib.request.Request(url)
     cookies.add_cookie_header(request)
-    session = http.cookies.SimpleCookie(request.get_header("Cookie", "")).get("ydb_session_id")
-    if not session or not session.value.strip():
-        raise ValueError("Missing YDB session for this viewer path")
+    sessions = []
+    for pair in request.get_header("Cookie", "").split(";"):
+        name, _, value = pair.strip().partition("=")
+        if name == "ydb_session_id":
+            sessions.append(value.strip().strip('"').strip())
+    if len(sessions) != 1 or not sessions[0]:
+        raise ValueError("Missing or ambiguous YDB session for this viewer path")
     return opener.open(request, timeout=10)
 
 def read_viewer(endpoint):
@@ -157,7 +160,7 @@ try:
         if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]*", ids[0]):
             raise ValueError("Missing or ambiguous GraphShard tablet")
         summary["graphShardTabletId"] = ids[0]
-except (OSError, ValueError, TypeError, AttributeError, RecursionError, http.client.HTTPException, http.cookies.CookieError):
+except (OSError, ValueError, TypeError, AttributeError, RecursionError, http.client.HTTPException):
     sys.exit("Authenticated viewer verification failed. Check credentials, endpoint and response format.")
 finally:
     signal.alarm(0)
@@ -168,7 +171,7 @@ PY
 
 Resolve `/login` from the monitoring origin and keep the configured prefix on viewer
 requests. The login field is `user`. Reject login redirects. A 200 response
-or a proxy cookie alone does not establish a YDB session. Require a nonempty
+or a proxy cookie alone does not establish a YDB session. Require exactly one nonempty
 `ydb_session_id` cookie applicable to each viewer request.
 A viewer GET may follow one HTTP 307 on the same origin to
 `/node/<id>/viewer/json/<endpoint>` with the original endpoint and entire
