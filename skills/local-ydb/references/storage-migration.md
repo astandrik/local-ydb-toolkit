@@ -96,13 +96,18 @@ Example layout for the approved replacement:
 Obtain approval for the exact tenant, private backup destination and client
 pause. Stop writers for a consistent dump. Use a fresh directory under an
 operator-owned, private backup root. The helper uses the verified Linux
-amd64 image from [Topology](topology.md). Check its digest before use.
+amd64 image from [Topology](topology.md#image-identity). Verify the local
+image and platform on each host before reading any credentials.
 The CLI password goes to the helper through stdin only after a complete read.
 
 ```bash
 (
 set -euo pipefail
 umask 077
+image=ghcr.io/ydb-platform/local-ydb@sha256:896fe405a7966c9515443dbf03ce1deb0da0358f1b6cfa4576955d4ab68732a6
+identity=$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$image")
+[[ "$identity" =~ ^linux/amd64[[:space:]]sha256:[0-9a-f]{64}$ ]] || exit 1
+printf 'Backup helper image: %s\n' "$identity"
 password_file=/path/to/root.password
 [[ -f "$password_file" && ! -L "$password_file" && -O "$password_file" && -r "$password_file" ]] || exit 1
 mode=$(stat -c '%a' "$password_file" 2>/dev/null || stat -f '%Lp' "$password_file")
@@ -115,12 +120,13 @@ cat -- "$password_file" >"$password_input"
 test -s "$password_input"
 BASE=$(mktemp -d /path/to/ydb-dump/example-XXXXXXXX)
 
-docker run --rm -i --pull=never --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+docker container run --platform=linux/amd64 --pull=never --rm -i \
+  --read-only --cap-drop=ALL --security-opt=no-new-privileges \
   --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 -e HOME=/tmp \
   --network container:ydb-local \
   --mount "type=bind,src=$BASE,dst=/dump" \
   --entrypoint /bin/bash \
-  ghcr.io/ydb-platform/local-ydb@sha256:896fe405a7966c9515443dbf03ce1deb0da0358f1b6cfa4576955d4ab68732a6 \
+  "$image" \
   -c '
     set -euo pipefail
     umask 077
@@ -171,6 +177,10 @@ private directory named `fixture` contains a verified, complete dump.
 (
 set -euo pipefail
 umask 077
+image=ghcr.io/ydb-platform/local-ydb@sha256:896fe405a7966c9515443dbf03ce1deb0da0358f1b6cfa4576955d4ab68732a6
+identity=$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$image")
+[[ "$identity" =~ ^linux/amd64[[:space:]]sha256:[0-9a-f]{64}$ ]] || exit 1
+printf 'Backup helper image: %s\n' "$identity"
 password_file=/path/to/root.password
 [[ -f "$password_file" && ! -L "$password_file" && -O "$password_file" && -r "$password_file" ]] || exit 1
 mode=$(stat -c '%a' "$password_file" 2>/dev/null || stat -f '%Lp' "$password_file")
@@ -185,12 +195,13 @@ BASE=/path/to/ydb-dump/fixture
 [[ ! -L "$BASE" && -d "$BASE/tenant" && ! -L "$BASE/tenant" ]] || exit 1
 unsafe=$(find "$BASE/tenant" \( -type l -o -name incomplete \) -print -quit)
 [[ -z "$unsafe" ]] || exit 1
-docker run --rm -i --pull=never --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+docker container run --platform=linux/amd64 --pull=never --rm -i \
+  --read-only --cap-drop=ALL --security-opt=no-new-privileges \
   --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,noexec,nosuid,nodev,mode=1777 -e HOME=/tmp \
   --network container:ydb-recovery \
   --mount "type=bind,src=$BASE/tenant,dst=/dump/tenant,readonly" \
   --entrypoint /bin/bash \
-  ghcr.io/ydb-platform/local-ydb@sha256:896fe405a7966c9515443dbf03ce1deb0da0358f1b6cfa4576955d4ab68732a6 \
+  "$image" \
   -c '
     set -euo pipefail
     umask 077

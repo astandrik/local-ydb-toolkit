@@ -19,37 +19,54 @@ function commands(markdown) {
     .flatMap(([, block]) => block.replace(/\\\n\s*/g, " ").split("\n"));
 }
 
-test("whoami examples discard identity data and keep TLS and redirect checks enabled", () => {
-  const curl = commands(ref("verification")).filter((line) => line.startsWith("curl "));
-  const status = curl.filter((line) => line.includes("/viewer/json/whoami"));
-  assert.equal(status.length, 2);
-  assert.equal(status.filter((line) => line.includes("https://")).length, 1);
-  for (const line of status) {
-    assert.match(line, /^curl --disable /);
-    assert.match(line, /--output \/dev\/null /);
-    assert.match(line, /--write-out .*%\{http_code\}/);
-    assert.doesNotMatch(line, /--user|--cookie|--header/);
-  }
-  for (const line of curl) {
-    assert.doesNotMatch(line, / --(?:insecure|location|location-trusted)\b| -[a-zA-Z]*[kL]/);
-    assert.match(line, /--max-time \d+/);
-  }
-  assert.doesNotMatch(ref("verification"), /action=change_backend|docker restart /);
+test("manual viewer checks keep certificate verification and do not change the backend", () => {
+  const verification = ref("verification");
+  assert.doesNotMatch(verification, /action=change_backend|docker restart /);
+  assert.doesNotMatch(verification, /CERT_NONE|check_hostname\s*=\s*False|_create_unverified_context/);
 });
 
 test("Docker examples pin one image and never elevate the operator or remove the active stack", () => {
   const all = ["auth-hardening", "storage-migration", "topology", "verification"].flatMap((name) => commands(ref(name)));
-  const runs = all.filter((line) => line.startsWith("docker run "));
-  assert.ok(runs.length >= 2);
-  const images = new Set();
+  const inspected = all.find((line) => line.startsWith("docker image inspect "))?.split(" ").at(-1);
+  assert.match(inspected, /^ghcr\.io\/ydb-platform\/local-ydb@sha256:[a-f0-9]{64}$/);
+  const helpers = all.filter((line) => line.startsWith("image="));
+  assert.deepEqual(helpers, [`image=${inspected}`, `image=${inspected}`]);
+  const runs = all.filter((line) => /^docker (?:container )?run /.test(line));
+  assert.equal(runs.length, 4);
   for (const line of runs) {
-    assert.match(line, / --pull=never /);
-    const image = line.match(/ ghcr\.io\/ydb-platform\/local-ydb@sha256:[a-f0-9]{64}(?= |$)/);
-    assert.ok(image, "image must have an immutable digest");
-    images.add(image[0]);
+    const args = line.split(/\s+/);
+    assert.deepEqual(args.filter((arg) => arg.startsWith("--pull")), ["--pull=never"]);
+    assert.deepEqual(args.filter((arg) => arg.startsWith("--platform")), ["--platform=linux/amd64"]);
+    const command = args.indexOf("-c");
+    const image = command === -1 ? args.at(-1) : args[command - 1];
+    assert.equal(image, args.includes("--rm") ? '"$image"' : inspected);
   }
-  assert.equal(images.size, 1);
   assert.doesNotMatch(all.join("\n"), /\bsudo\b|docker rm -f|docker inspect .*docker-inspect-before/);
+});
+
+test("the schema rehearsal plans creation and generates cleanup only for the inspected fixture", () => {
+  const title = "Scenario 1A: Schema Generate and Apply";
+  const calls = (text) => section(text, title).split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  const steps = calls(scenarios);
+  assert.deepEqual(steps, calls(rootScenarios));
+  assert.deepEqual(steps.map(({ tool }) => tool), [
+    "local_ydb_scheme", "local_ydb_generate_schema", "local_ydb_apply_schema",
+    "local_ydb_apply_schema", "local_ydb_scheme", "local_ydb_generate_schema",
+  ]);
+  const [inventory, create, validate, plan, describe, cleanup] = steps.map((step) => step.arguments);
+  assert.equal(inventory.action, "list");
+  assert.ok(steps.every((step) => step.arguments.profile === "ghcr261-auth" && !step.arguments.confirm));
+  assert.equal(validate.action, "validate");
+  assert.equal(plan.action, "apply");
+  assert.equal(plan.confirm, false);
+  assert.equal(plan.script, validate.script);
+  assert.equal(create.statements[0].kind, "createTable");
+  const { tableName } = create.statements[0];
+  assert.ok(plan.script.startsWith("CREATE TABLE `" + tableName + "` ("));
+  assert.equal(describe.action, "describe");
+  assert.equal(describe.path, "/local/example/" + tableName);
+  assert.deepEqual(cleanup.statements, [{ kind: "dropTable", tableName }]);
+  assert.equal(cleanup.validate, true);
 });
 
 test("restore examples keep synthetic backups inside distinct authenticated fixtures and plan first", () => {

@@ -209,6 +209,39 @@ test("viewer rejects an empty password before login", async (t) => {
   assert.equal(requests.length, 0);
 });
 
+test("anonymous viewer probe checks only the chosen endpoint and prints only its status", async (t) => {
+  const probe = bashBlocks(await reference("verification.md")).find((body) => body.includes("/viewer/json/whoami"));
+  assert.match(probe, /^python3 -I - <<'PY'/);
+  const requests = [];
+  let status = 401;
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push([req.method, req.url, body, req.headers.authorization, req.headers.cookie]);
+    res.writeHead(status, { Location: "/unexpected", "Set-Cookie": `ydb_session_id=${cookie}` });
+    res.end(password + token + cookie);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const port = server.address().port;
+  const local = probe.replace('"127.0.0.1", 8765', `"127.0.0.1", ${port}`);
+  assert.notEqual(local, probe);
+  for (status of [401, 200, 302, 503]) {
+    const result = await run("bash", ["--noprofile", "--norc", "-c", local]);
+    assert.equal(result.code, status === 401 ? 0 : 1, result.stderr);
+    assert.equal(result.stdout, `${status}\n`);
+    assertNoSecrets(result, []);
+    assert.deepEqual(requests.splice(0), [["GET", "/viewer/json/whoami", "", undefined, undefined]]);
+  }
+  const proxy = local.replace("public_host = None", `public_host = "127.0.0.1:${port}"`);
+  assert.notEqual(proxy, local);
+  const result = await run("bash", ["--noprofile", "--norc", "-c", proxy]);
+  assert.equal(result.code, 1, "TLS must reject a plaintext listener");
+  assert.equal(result.stdout, "");
+  assert.deepEqual(requests, [], "no fallback to HTTP");
+});
+
 async function credentialExamples() {
   const examples = [];
   for (const name of ["auth-hardening.md", "storage-migration.md"]) {
@@ -316,8 +349,10 @@ test("parallel container invocations have distinct credential directories", asyn
 
 test("complete host pipelines pass credentials through stdin and stop on reader failure", async (t) => {
   for (const example of await credentialExamples()) {
+    const helper = example.source.includes("tools dump") || example.source.includes("tools restore");
+    const imageFailures = helper ? ["missing-image", "wrong-platform"] : [];
     const invalidBackups = example.source.includes("tools restore") ? ["incomplete", "linked-backup"] : [];
-    for (const readFailure of ["", "empty", "partial", "wide", "symlink", ...invalidBackups]) {
+    for (const readFailure of ["", ...imageFailures, "empty", "partial", "wide", "symlink", ...invalidBackups]) {
       const fixture = await shellFixture(t);
       await writeFile(join(fixture.root, "input.password"), password + "\n", { mode: 0o600 });
       await mkdir(join(fixture.root, "dumps"), { mode: 0o700 });
@@ -344,6 +379,14 @@ function cat() {
 }
 function docker() {
   python3 "$FIXTURE_ROOT/record-args.py" docker "$@"
+  if [ "$1 $2" = "image inspect" ]; then
+    case "$FIXTURE_READ_FAILURE" in
+      missing-image) return 1 ;;
+      wrong-platform) printf 'linux/arm64 sha256:%064d\\n' 0 ;;
+      *) printf 'linux/amd64 sha256:%064d\\n' 0 ;;
+    esac
+    return
+  fi
   if [ "$1" = "inspect" ]; then printf "{}"; return; fi
   bash --noprofile --norc -c "$FIXTURE_PREFIX\${!#}"
 }
@@ -365,15 +408,27 @@ function docker() {
       await assertCredentialContract(fixture.root, result, observations);
       const calls = await records(fixture.root, "argv.jsonl");
       assert.equal(calls.some(([command]) => command === "sudo"), false);
-      assert.equal(calls.some(([command]) => command === "cat"), !["wide", "symlink"].includes(readFailure));
+      assert.equal(calls.some(([command]) => command === "cat"), !["wide", "symlink", ...imageFailures].includes(readFailure));
       const docker = calls.filter(([command]) => command === "docker");
+      let image;
+      if (helper) {
+        const inspection = docker.shift();
+        assert.deepEqual(inspection, calls[0], "check the image before reading credentials");
+        assert.deepEqual(inspection.slice(1, 3), ["image", "inspect"]);
+        image = inspection.at(-1);
+        assert.match(image, /^ghcr\.io\/ydb-platform\/local-ydb@sha256:[a-f0-9]{64}$/);
+      }
       assert.equal(docker.length, readFailure ? 0 : 1);
       if (!readFailure) {
         const [args] = docker;
         assert.ok(args.includes("--user"));
         assert.equal(args[args.indexOf("--user") + 1], `${process.getuid()}:${process.getgid()}`);
-        if (args[1] === "run") {
+        if (helper) {
+          assert.deepEqual(args.slice(1, 3), ["container", "run"]);
           assert.ok(args.includes("--read-only") && args.includes("--cap-drop=ALL"));
+          assert.ok(args.includes("--security-opt=no-new-privileges"));
+          assert.ok(args.includes("--pull=never") && args.includes("--platform=linux/amd64"));
+          assert.equal(args[args.indexOf("-c") - 1], image);
           const mount = args[args.indexOf("--mount") + 1];
           assert.ok(mount.startsWith(`type=bind,src=${fixture.root}/dumps/`));
           const restore = example.source.includes("tools restore");

@@ -18,8 +18,9 @@ Common single-host `local-ydb` topology:
 
 The manual Linux amd64 examples use the GHCR manifest for patch `26.1.1.6`,
 verified on 2026-12-24. Use this same digest for static, dynamic and backup
-helpers. Check it against the approved release and available platform before
-startup. Stop if the image is missing or differs. Image pulls need separate
+helpers. Compare the digest with the approved release. Check that the local
+image reports `linux/amd64` and record its image ID before starting a container.
+Stop if the image is missing or differs. Image pulls need separate
 approval. Do not mix tagged and digest-based definitions on an existing stack.
 
 ```bash
@@ -44,7 +45,7 @@ systems or real data, follow [auth hardening](auth-hardening.md) first.
 Never connect an existing data volume to this example.
 
 ```bash
-docker run --pull=never -d --name ydb-local \
+docker container run --platform=linux/amd64 --pull=never -d --name ydb-local \
   --no-healthcheck \
   --network ydb-net \
   --restart unless-stopped \
@@ -111,7 +112,7 @@ this workaround for a TLS-enabled cluster. Confirm the tenant and the plan
 from `local_ydb_start_dynamic_node` before any manual launch.
 
 ```bash
-docker run --pull=never -d --name ydb-dyn-example \
+docker container run --platform=linux/amd64 --pull=never -d --name ydb-dyn-example \
   --no-healthcheck \
   --network container:ydb-local \
   --restart unless-stopped \

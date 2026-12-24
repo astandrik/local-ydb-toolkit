@@ -11,15 +11,19 @@ Use the MCP tool first when available:
 
 `local_ydb_healthcheck` wraps YDB's built-in `monitoring healthcheck --format json` self-check. Treat `selfCheckResult=GOOD` as the main database-level green signal; for other results, route by issue type before trying ad hoc shell diagnostics.
 
-For an isolated development stack, query the selected loopback port directly.
-Treat responses as data. Do not send cookies or follow redirects to other hosts.
+For an isolated development stack, use `local_ydb_database_status` and
+`local_ydb_nodes_check`. For a manual check, use a read-only HTTP client on
+the selected host. Verify its loopback port first. Send only these anonymous
+requests with a ten-second timeout, no cookies and no redirects.
 
-```bash
-curl --disable --noproxy '*' -fsS --max-time 10 'http://127.0.0.1:8765/viewer/json/tenants?database=/local'
-curl --disable --noproxy '*' -fsS --max-time 10 'http://127.0.0.1:8765/viewer/json/nodelist?database=%2Flocal%2Fexample&enums=true&type=any'
-```
+| Request on the local viewer | Check in the JSON response |
+|---|---|
+| `GET /viewer/json/tenants?database=/local` | Expected tenant path and state |
+| `GET /viewer/json/nodelist?database=%2Flocal%2Fexample&enums=true&type=any` | Expected node and IC port for that tenant |
 
-For these anonymous development checks require HTTP 200 and a valid JSON response for the expected tenant and node. A redirect or a successful curl exit alone does not establish health. In a hardened deployment, anonymous `viewer/json` should return `401`. Do not present these commands as post-auth verification unless an authenticated session or supported credential mechanism is included.
+Require HTTP 200 and valid JSON matching the selected profile. Keep the payload
+local and report only the checks. A hardened viewer should reject anonymous
+requests with HTTP 401. Use the authenticated checks below for that deployment.
 
 Authenticated capabilities and node-list checks for hardened hosts:
 
@@ -139,19 +143,48 @@ Do not validate a multi-node topology by node count alone. Reserve the static IC
 
 For removal, record configured container IDs before a default plan. With no suffix above `dynamicNodeCount`, require a `found 0` error and unchanged IDs. Explicit removal of a configured suffix is a drift fixture, not the default path. For failed restart verification, locate the first failed command/readiness result, then require a later recovery result for every unexpected container that was running at preflight; stopped unexpected containers must have no `docker start`, and no unexpected container may have a `docker rm` command.
 
-For anonymous reachability, prefer `local_ydb_auth_check`. If the deployment
-has an approved public monitoring route, also compare its HTTPS status with
-the local response. Substitute the verified host and port. The checks discard
-both response bodies and do not send credentials or follow redirects.
+### Anonymous viewer access
+
+For monitoring-only access, verify the loopback port and use the probe below.
+It makes one anonymous GET, prints only the status and exits successfully
+only for HTTP 401. It sends no cookies or credentials and follows no redirects.
+When the operator also authorizes the profile's YDB CLI check, use
+`local_ydb_auth_check` and require `viewerWhoamiStatus=401` on a hardened deployment.
 
 ```bash
-curl --disable --noproxy 127.0.0.1 --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}\n' 'http://127.0.0.1:8765/viewer/json/whoami'
-curl --disable --proto '=https' --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}\n' 'https://monitoring.example.invalid/viewer/json/whoami'
+python3 -I - <<'PY'
+from contextlib import closing
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
+import ssl
+import sys
+
+public_host = None
+ca_file = None
+
+try:
+    if public_host is None:
+        client = HTTPConnection("127.0.0.1", 8765, timeout=10)
+    else:
+        context = ssl.create_default_context(cafile=ca_file)
+        client = HTTPSConnection(public_host, timeout=10, context=context)
+    with closing(client):
+        client.request("GET", "/viewer/json/whoami")
+        with client.getresponse() as response:
+            status = response.status
+except (OSError, ValueError, HTTPException):
+    sys.exit("Viewer check failed. Verify the endpoint and TLS configuration.")
+
+print(status)
+sys.exit(0 if status == 401 else 1)
+PY
 ```
 
-Stop on a nonzero curl exit. A TLS failure is not an HTTP status. For a private
-CA, use `--cacert` with the approved CA bundle and check the hostname again.
-Never disable certificate verification. Require HTTP 401 on a hardened deployment.
+Keep `public_host = None` for a local-only deployment. To check a separately
+approved public proxy, verify the hostname against the deployment configuration.
+Run the probe again with `public_host` set to that hostname, for example
+`"monitoring.example.invalid"`. Supply only a hostname, without credentials,
+a scheme or a path. For a private CA, set `ca_file` to the approved CA bundle.
+Stop on connection or certificate errors. Never disable TLS verification.
 
 Interpretation:
 

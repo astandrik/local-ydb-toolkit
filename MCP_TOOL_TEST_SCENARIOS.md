@@ -289,21 +289,45 @@ Avoid:
 
 ## Scenario 1A: Schema Generate and Apply
 
-Goal: verify structured YDB table DDL generation, SDK validation, confirm-gating, application, inspection, and cleanup.
+Use an isolated `ghcr261-auth` fixture with synthetic data. Start with a
+complete listing of the selected tenant. Stop if the listing fails, is
+truncated or already contains `schema_apply_smoke`.
 
-Profile:
-`ghcr261-auth`
+```json
+{ "tool": "local_ydb_scheme", "arguments": { "profile": "ghcr261-auth", "action": "list", "path": "/local/example", "onePerLine": true } }
+```
 
-Calls:
+Generate and validate the create statement. Check the target database and
+match the generated script and `scriptSha256` to the plan before execution.
 
 ```json
 { "tool": "local_ydb_generate_schema", "arguments": { "profile": "ghcr261-auth", "validate": true, "statements": [{ "kind": "createTable", "tableName": "schema_apply_smoke", "columns": [{ "name": "id", "type": "Uint64", "notNull": true }, { "name": "value", "type": "Utf8" }], "primaryKey": ["id"], "indexes": [{ "name": "schema_apply_smoke_by_value", "columns": ["value"], "global": true }], "with": { "AUTO_PARTITIONING_BY_SIZE": { "token": "ENABLED" } } }] } }
 { "tool": "local_ydb_apply_schema", "arguments": { "profile": "ghcr261-auth", "action": "validate", "script": "CREATE TABLE `schema_apply_smoke` (\n  `id` Uint64 NOT NULL,\n  `value` Utf8,\n  INDEX `schema_apply_smoke_by_value` GLOBAL ON (`value`),\n  PRIMARY KEY (`id`)\n)\nWITH (\n  AUTO_PARTITIONING_BY_SIZE = ENABLED\n);" } }
 { "tool": "local_ydb_apply_schema", "arguments": { "profile": "ghcr261-auth", "action": "apply", "script": "CREATE TABLE `schema_apply_smoke` (\n  `id` Uint64 NOT NULL,\n  `value` Utf8,\n  INDEX `schema_apply_smoke_by_value` GLOBAL ON (`value`),\n  PRIMARY KEY (`id`)\n)\nWITH (\n  AUTO_PARTITIONING_BY_SIZE = ENABLED\n);", "confirm": false } }
-{ "tool": "local_ydb_apply_schema", "arguments": { "profile": "ghcr261-auth", "action": "apply", "script": "CREATE TABLE `schema_apply_smoke` (\n  `id` Uint64 NOT NULL,\n  `value` Utf8,\n  INDEX `schema_apply_smoke_by_value` GLOBAL ON (`value`),\n  PRIMARY KEY (`id`)\n)\nWITH (\n  AUTO_PARTITIONING_BY_SIZE = ENABLED\n);", "confirm": true } }
-{ "tool": "local_ydb_scheme", "arguments": { "profile": "ghcr261-auth", "action": "describe", "path": "/local/example/schema_apply_smoke" } }
-{ "tool": "local_ydb_apply_schema", "arguments": { "profile": "ghcr261-auth", "action": "apply", "script": "DROP TABLE schema_apply_smoke;", "confirm": true } }
 ```
+
+After explicit approval, repeat only the reviewed create plan with
+`confirm: true`. Require successful execution and record the result for this
+run. If creation failed or its outcome is uncertain, stop without cleanup.
+
+```json
+{ "tool": "local_ydb_scheme", "arguments": { "profile": "ghcr261-auth", "action": "describe", "path": "/local/example/schema_apply_smoke" } }
+```
+
+Verify that the path, columns and index belong to the table created by this
+run. If ownership or data is uncertain, leave the table intact. Generate
+the cleanup statement separately. This read-only call validates the DDL.
+
+```json
+{ "tool": "local_ydb_generate_schema", "arguments": { "profile": "ghcr261-auth", "validate": true, "statements": [{ "kind": "dropTable", "tableName": "schema_apply_smoke" }] } }
+```
+
+Require `applyRisk=high` and successful validation. Pass the generated script
+unchanged to `local_ydb_apply_schema` with `action: "apply"` and `confirm: false`.
+Compare the database, table and script hash with the reviewed fixture.
+Obtain separate approval for data loss before confirming that exact cleanup
+plan. After success, repeat the listing to verify that only the test table
+was removed.
 
 Expected:
 
