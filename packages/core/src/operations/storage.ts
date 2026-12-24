@@ -8,6 +8,7 @@ import {
   type StoragePoolSummary
 } from "../api-client.js";
 import { sanitizeTenantName } from "../validation.js";
+import { requireNodeViewerTransport } from "../viewer-transport.js";
 import { applyAuthHardening, prepareAuthConfig, writeDynamicNodeAuthConfig } from "./auth-operations.js";
 import { inventory, requireInventory } from "./checks.js";
 import { waitForYdbCli, ydbCli, ydbdAdmin } from "./commands.js";
@@ -151,6 +152,7 @@ export async function reduceStorageGroups(
     throw new Error("count must be 10 or less");
   }
 
+  requireNodeViewerTransport(ctx.profile);
   const pool = await readTargetStoragePool(ctx, options.poolName);
   const targetNumGroups = pool.numGroups - groupsToRemove;
   if (targetNumGroups < 1) {

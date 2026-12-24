@@ -807,6 +807,9 @@ Expected:
 
 - immediately after Scenario 11, default plan-only output targets the highest one-off suffix, `ydb-dyn-example-ghcr261-5`
 - `confirm=true` removes that container and verifies its IC port disappears from authenticated `nodelist`
+- with a password configured, an HTTP monitoring URL outside numeric loopback must fail before any container changes
+- a missing IC port on any selected target stops the batch before removal
+- simulate a failed or malformed `nodelist` with successful `tenantinfo` in the test fixture. Require a failed verification result after five reads, no further container removal and no retry of the removal itself
 - rollback for the removed one-off node uses `local_ydb_add_dynamic_nodes` with matching suffixes and ports, not restart/bootstrap
 - configured containers `ydb-dyn-example-ghcr261`, `-2`, and `-3` remain running with unchanged Docker IDs
 - after all one-off nodes are removed, another default call fails with `found 0` and returns no destructive plan

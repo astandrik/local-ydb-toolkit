@@ -10,6 +10,12 @@ Use this workflow for a request to reclaim obsolete LogoBlobs on a storage group
 
 ## Inspect and plan
 
+Before requesting a plan, verify the target and the allowed credential path.
+VDisk monitoring uses a separate client from the viewer JSON checks.
+Even with `confirm: false`, a configured password can be sent over unencrypted
+HTTP to a private Docker address. Stop unless that network and endpoint are
+approved for the credential.
+
 1. Confirm the profile and tenant. For an installed plugin pass an absolute `configPath` unless the MCP server already has one. Run `local_ydb_healthcheck` and `local_ydb_storage_placement`. Record the group, VDisk placement, group allocation, physical disk free space, and an application read you can repeat.
 2. Check the recovery plan and available working space. On a non-replicated deployment verify a usable backup before maintenance. A red per-group percentage alone cannot establish that a physical disk is full or that obsolete blobs exist.
 3. Record the selected VDisk's LSM counters if available. Request a read-only plan from `local_ydb_compact_vdisk` with the profile, one numeric `groupId` and `confirm: false`. Inspect the root storage views and placement. Require one READY VDisk in an operational `none` group in `<tenantPath>:<storagePoolKind>`.

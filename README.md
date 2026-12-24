@@ -252,7 +252,7 @@ The server exposes 40 tools. This index is generated from the runtime tool regis
 | Tool | Mode | Description |
 | --- | --- | --- |
 | `local_ydb_add_dynamic_nodes` | plan-first mutation | Add one-off dynamic tenant nodes beyond the declarative profile.dynamicNodeCount topology, one at a time. By default the first suffix is dynamicNodeCount + 1; an explicit startIndex must be greater than dynamicNodeCount, and port overrides remain available. Every planned name must be distinct from the static container and all configured plus one-off ports must be valid and unique in the shared network namespace. After each image-presence check, it repeats the full check-only static compatibility preflight, including the current image ID, immediately before each node start; a mismatch stops that node and all later nodes and requires destroy followed by bootstrap. Each dynamic container is created but not started until its resolved image ID matches the static container, closing a concurrent named-tag refresh race. Without confirm=true it returns container/port plans; with confirm=true each node must have a stable running exact Docker container and its IC port in viewer/json nodelist before tenant metadata is checked. |
-| `local_ydb_remove_dynamic_nodes` | plan-first mutation | Remove dynamic tenant suffix nodes one at a time and verify nodelist disappearance when the node IC port can be resolved. Without containers, nodeIds, or startIndex, only one-off suffixes above profile.dynamicNodeCount are eligible and the highest suffix is removed first. Explicit selectors or startIndex may remove a configured suffix and create drift that bootstrap or restart restores. Rollback guidance uses bootstrap/restart for configured nodes and add_dynamic_nodes with matching suffixes and ports for one-off nodes. The primary dynamicContainer is always protected. |
+| `local_ydb_remove_dynamic_nodes` | plan-first mutation | Check the viewer transport and resolve every selected IC port before removing any dynamic tenant suffix node. Remove one at a time and require a successful nodelist read confirming port absence before continuing. Without containers, nodeIds, or startIndex, only one-off suffixes above profile.dynamicNodeCount are eligible and the highest suffix is removed first. Explicit selectors or startIndex may remove a configured suffix and create drift that bootstrap or restart restores. Rollback guidance uses bootstrap/restart for configured nodes and add_dynamic_nodes with matching suffixes and ports for one-off nodes. The primary dynamicContainer is always protected. |
 
 ### Backup Restore
 
@@ -371,10 +371,10 @@ expose private target configuration as context.
 
 ### Viewer redirects
 
-For authenticated viewer checks, verify the installed MCP version. The
-client in this source tree requires HTTPS for viewer login except on
-`127.0.0.1` or `::1` on the target host. It rejects login redirects.
-For an SSH profile, loopback is on the SSH host. A viewer JSON read can
+The viewer JSON client (`viewerGet`) requires HTTPS for login except on
+`127.0.0.1` or `::1` on the target host. For SSH profiles this is the SSH
+host. The client rejects login redirects and requires a nonempty
+`ydb_session_id` for the requested path. A viewer JSON read can
 follow one HTTP 307 to a numeric node on the same origin with the same
 endpoint and query. The 8 MiB limit applies to each viewer JSON response.
 The published `@astandrik/local-ydb-mcp@0.21.0` predates these checks.
@@ -382,11 +382,19 @@ Installing the standalone skill does not update the MCP client.
 For older or unverified clients, use the [manual viewer check](skills/local-ydb/references/verification.md#tenant-and-node-state)
 with an approved monitoring URL.
 
-Node checks are also part of `local_ydb_status_report`. Selecting
-`nodeIds` in `local_ydb_remove_dynamic_nodes` can query the viewer even
-during planning. Confirmed bootstrap, restart, node changes, auth hardening
-and rebuilds can run node checks internally. Verify the client before using
-real credentials in any of these paths.
+Tenant bootstrap, restart, node addition and removal, auth hardening and
+rebuilds check the viewer URL before changing containers. This checks
+configuration only. It does not test reachability or log in.
+`local_ydb_status_report` and removal plans with `nodeIds` can query the
+viewer. Removal requires an inspected IC port for each target. Only a
+successful node list can verify port absence. If verification fails,
+inspect the current state before retrying. Earlier removals are not undone.
+
+**VDisk exception.** `local_ydb_compact_vdisk` uses a separate monitoring
+client. Even a plan with `confirm: false` can read `rootPasswordFile` and
+send the password to `/login` over unencrypted HTTP on a private Docker
+address. Verify the monitoring endpoint and trusted network before planning.
+Stop if that credential path is not approved.
 
 ### Target Profiles
 

@@ -107,7 +107,13 @@ async function runViewer(t, { failure, secret = password, basePath = "/", tablet
         response.writeHead(401);
         response.end(password + token + cookie);
       } else {
-        response.writeHead(200, { "Set-Cookie": `ydb_session_id=${cookie}; Path=/; HttpOnly` });
+        const session = {
+          "proxy-cookie": "proxy_session=fixture; Path=/",
+          "empty-cookie": "ydb_session_id=; Path=/",
+          "wrong-cookie-path": `ydb_session_id=${cookie}; Path=/other`,
+          "scoped-cookie": `ydb_session_id=${cookie}; Path=/viewer`,
+        }[failure] ?? `ydb_session_id=${cookie}; Path=/`;
+        response.writeHead(200, { "Set-Cookie": session + "; HttpOnly" });
         response.end();
       }
     } else if (failure === "slow-body") {
@@ -222,6 +228,7 @@ for (const basePath of ["/proxy/ydb", "/proxy/ydb/"]) {
 for (const [failure, requestCount] of [
   ["read", 0], ["wide", 0], ["symlink", 0], ["login", 1], ["json", 2], ["timeout", 1],
   ["redirect-login", 1], ["foreign-origin", 2], ["other-route", 2], ["no-session", 1],
+  ["proxy-cookie", 1], ["empty-cookie", 1], ["wrong-cookie-path", 1], ["scoped-cookie", 2],
   ["changed-database", 2], ["missing-database", 2], ["added-query", 2], ["switched-endpoint", 2],
   ["second-hop", 3], ["slow-body", 2], ["oversized", 2],
   ["userinfo", 0], ["insecure-host", 0], ["missing-port", 0],

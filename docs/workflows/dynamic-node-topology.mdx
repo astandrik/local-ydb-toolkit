@@ -68,6 +68,11 @@ destroy followed by bootstrap. After restoring the static config during
 rollback, use `local_ydb_restart_stack` or `local_ydb_bootstrap` to recreate
 configured nodes instead of trying to start removed container definitions.
 
+Before changing containers, operations that depend on the viewer check the
+configured monitoring URL. For authenticated viewer JSON requests, use HTTPS
+or HTTP on the target host's numeric loopback address, `127.0.0.1` or `::1`.
+This configuration check cannot establish reachability or session validity.
+
 Storage reduction and version upgrade rebuild the configured topology from the
 profile, reapply auth when configured, and restore only one-off suffixes above
 `dynamicNodeCount`. Before dump or destroy, both operations inspect and retain
@@ -89,6 +94,13 @@ node from the profile. Removal rollback therefore names
 `local_ydb_restart_stack` or `local_ydb_bootstrap` for configured targets and
 `local_ydb_add_dynamic_nodes` with matching suffixes and ports for one-off
 targets; a mixed selection returns both instructions.
+
+Every selected container must have a known IC port before removal begins.
+After each removal, the tool checks the port against a successful
+`nodelist` response. A failed request or malformed list cannot establish
+absence, even when `tenantinfo` reports live nodes. After five unsuccessful
+reads the batch stops. Check the actual state before retrying because
+earlier removals are not rolled back.
 
 Restart never removes unexpected one-off containers. It restarts those that
 were running before the restart, preserves their container identity, and leaves

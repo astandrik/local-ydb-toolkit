@@ -41,6 +41,7 @@ Never print the login body, enable HTTP debug logging or save the cookie jar.
 python3 - <<'PY'
 import http.cookiejar
 import http.client
+import http.cookies
 import json
 import os
 import re
@@ -61,6 +62,14 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
+def open_viewer(url):
+    request = urllib.request.Request(url)
+    cookies.add_cookie_header(request)
+    session = http.cookies.SimpleCookie(request.get_header("Cookie", "")).get("ydb_session_id")
+    if not session or not session.value.strip():
+        raise ValueError("Missing YDB session for this viewer path")
+    return opener.open(request, timeout=10)
+
 def read_viewer(endpoint):
     options = {
         "capabilities": {},
@@ -71,7 +80,7 @@ def read_viewer(endpoint):
     route = "/viewer/json/" + endpoint
     url = base_url + route + "?" + query
     try:
-        result = opener.open(url, timeout=10)
+        result = open_viewer(url)
     except urllib.error.HTTPError as error:
         with error:
             locations = error.headers.get_all("Location", [])
@@ -83,7 +92,7 @@ def read_viewer(endpoint):
                     or target.query != query or target.fragment):
                 raise ValueError("Unexpected viewer redirect")
         # A second hop is never followed.
-        result = opener.open(target.geturl(), timeout=10)
+        result = open_viewer(target.geturl())
     with result:
         if result.status != 200:
             raise ValueError("Unexpected viewer status")
@@ -127,7 +136,7 @@ try:
         ),
         timeout=10,
     ) as response:
-        if response.status != 200 or not list(cookies):
+        if response.status != 200:
             raise ValueError("Login did not establish a session")
 
     capabilities = read_viewer("capabilities")
@@ -148,7 +157,7 @@ try:
         if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]*", ids[0]):
             raise ValueError("Missing or ambiguous GraphShard tablet")
         summary["graphShardTabletId"] = ids[0]
-except (OSError, ValueError, TypeError, AttributeError, RecursionError, http.client.HTTPException):
+except (OSError, ValueError, TypeError, AttributeError, RecursionError, http.client.HTTPException, http.cookies.CookieError):
     sys.exit("Authenticated viewer verification failed. Check credentials, endpoint and response format.")
 finally:
     signal.alarm(0)
@@ -158,7 +167,9 @@ PY
 ```
 
 Resolve `/login` from the monitoring origin and keep the configured prefix on viewer
-requests. The login field is `user`. Reject login redirects and missing sessions.
+requests. The login field is `user`. Reject login redirects. A 200 response
+or a proxy cookie alone does not establish a YDB session. Require a nonempty
+`ydb_session_id` cookie applicable to each viewer request.
 A viewer GET may follow one HTTP 307 on the same origin to
 `/node/<id>/viewer/json/<endpoint>` with the original endpoint and entire
 query unchanged. This includes the selected database and every filter.

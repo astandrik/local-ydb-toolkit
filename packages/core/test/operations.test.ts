@@ -32,6 +32,7 @@ import {
   startDynamicNode,
   statusReport,
   tenantCheck,
+  upgradeVersion,
   setRootPassword,
   writeDynamicNodeAuthConfig,
   type CommandExecutor,
@@ -2890,6 +2891,109 @@ describe("mutating operations", () => {
     };
 
     await expect(removeDynamicNodes(ctx, { nodeIds: [50000] })).rejects.toThrow("port 19002 is not a removable dynamic-node suffix");
+  });
+
+  it.each([
+    ["restart", restartStack],
+    ["auth hardening", applyAuthHardening],
+    ["tenant bootstrap", bootstrap],
+    ["node addition", addDynamicNodes],
+    ["node removal", removeDynamicNodes],
+    ["storage rebuild", reduceStorageGroups],
+    ["version upgrade", upgradeVersion],
+  ] as const)("checks viewer transport before %s can change containers", async (_name, operation) => {
+    const executor = new RecordingExecutor();
+    const ctx = createContext(undefined, executor, ConfigSchema.parse({
+      profiles: { default: {
+        dynamicNodeCount: 3,
+        monitoringBaseUrl: "http://localhost:8765",
+        authConfigPath: "/tmp/fixture/config.yaml",
+        rootPasswordFile: "/tmp/fixture/root.password",
+        dynamicNodeAuthTokenFile: "/tmp/fixture/token",
+      } }
+    }), "/tmp/fixture/profile.json");
+    executor.run = async (profile, spec) => {
+      const command = executor.display(profile, spec);
+      executor.commands.push(command);
+      if (/docker (?:cp|rm|stop|start|run|network create|volume create)|tools dump/.test(command)) {
+        throw new Error("Reached a mutating command before the viewer preflight");
+      }
+      return commandResult(command);
+    };
+    const options = { confirm: true, version: "26.1.1.6" };
+    await expect(operation(ctx, options)).rejects.toThrow(/viewer.*HTTPS/i);
+    expect(executor.commands).toEqual([]);
+  });
+
+  it.each([
+    ["http://127.0.0.1:8765", true],
+    ["http://[::1]:8765", true],
+    ["https://monitoring.example.invalid", true],
+    ["http://monitoring.example.invalid:8765", false],
+  ] as const)("still plans restart for a permitted viewer at %s", async (monitoringBaseUrl, login) => {
+    const executor = new RecordingExecutor();
+    const ctx = createContext(undefined, executor, ConfigSchema.parse({
+      profiles: { default: { monitoringBaseUrl, rootPasswordFile: login ? "/tmp/fixture/password" : undefined } }
+    }));
+    const plan = await restartStack(ctx);
+    expect(plan.executed).toBe(false);
+    expect(executor.commands.some((command) => command.includes("docker stop"))).toBe(false);
+  });
+
+  function removalFixture() {
+    const executor = new RecordingExecutor();
+    const ctx = createContext(undefined, executor, ConfigSchema.parse({}));
+    ctx.client.dockerPs = async () => [{ names: "ydb-dyn-example-2" }, { names: "ydb-dyn-example-3" }];
+    ctx.client.dockerInspect = async () => [
+      { Name: "/ydb-dyn-example-2", Args: ["--ic-port", "19003"] },
+      { Name: "/ydb-dyn-example-3", Args: ["--ic-port", "19004"] },
+    ];
+    return { executor, ctx };
+  }
+
+  it.each(["failed", "non-array", "malformed port", "still present"])(
+    "does not verify removal or touch a second node when nodelist is %s", async (scenario) => {
+      const { executor, ctx } = removalFixture();
+      const samples: Record<string, unknown> = {
+        "non-array": {},
+        "malformed port": [{ Port: 19002 }, { Port: "19004" }],
+        "still present": [{ Port: 19004 }],
+      };
+      ctx.client.viewerGet = async (path) => {
+        if (path.includes("tenantinfo")) return { status: "ok", data: { TenantInfo: [{ AliveNodes: 1 }] } };
+        if (scenario === "failed") return { status: "error", error: "viewer read failed" };
+        return { status: "ok", data: samples[scenario] };
+      };
+      const result = await withRunTimers(() => removeDynamicNodes(ctx, { count: 2, confirm: true }));
+      expect(result.executed).toBe(true);
+      expect(result.nodeChecks).toMatchObject([{ icPort: 19004, ok: false, attempts: 5 }]);
+      expect(result.summary).toContain("verified 0/2");
+      expect(result.results?.at(-1)?.ok).toBe(false);
+      expect(executor.commands.filter((c) => c.includes("docker rm"))).toHaveLength(1);
+      expect(executor.commands.join("\n")).not.toContain("scheme ls");
+    }
+  );
+
+  it("accepts absence only after a successful nodelist read and never repeats removal", async () => {
+    const { executor, ctx } = removalFixture();
+    let reads = 0;
+    ctx.client.viewerGet = async (path) => {
+      if (path.includes("tenantinfo")) return { status: "ok", data: { TenantInfo: [{ AliveNodes: 1 }] } };
+      if (++reads === 1) return { status: "error", error: "viewer read failed" };
+      return { status: "ok", data: [{ Port: 19002 }] };
+    };
+    const result = await withRunTimers(() => removeDynamicNodes(ctx, { confirm: true }));
+    expect(result.nodeChecks).toMatchObject([{ icPort: 19004, ok: true, attempts: 2, observedPorts: [19002] }]);
+    expect(executor.commands.filter((c) => c.includes("docker rm"))).toHaveLength(1);
+    expect(executor.commands.join("\n")).toContain("scheme ls");
+  });
+
+  it("rejects an unknown IC port before removing any target in the batch", async () => {
+    const { executor, ctx } = removalFixture();
+    ctx.client.dockerInspect = async () => [{ Name: "/ydb-dyn-example-3", Args: ["--ic-port", "19004"] }];
+    confirmDynamicPorts(ctx, [19002]);
+    await expect(removeDynamicNodes(ctx, { confirm: true, count: 2 })).rejects.toThrow(/IC port/);
+    expect(executor.commands.join("\n")).not.toContain("docker rm");
   });
 
   it("retries tenant metadata verification after confirmed dynamic node removal", async () => {

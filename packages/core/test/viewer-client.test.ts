@@ -67,6 +67,38 @@ describe("viewer JSON requests", () => {
   );
 
   it.each([
+    ["proxy only", "proxy_session=fixture; Path=/"],
+    ["empty YDB session", "ydb_session_id=; Path=/"],
+    ["cookie for another path", session + "; Path=/other"],
+    ["expired session", session + "; Path=/; Max-Age=0"],
+  ])("rejects a 200 login with %s before the viewer request", async (_label, value) => {
+    const calls: string[] = [];
+    const base = await listen((req, res) => {
+      calls.push(req.url ?? "");
+      if (req.url === "/login") res.setHeader("Set-Cookie", value + "; HttpOnly; Secure");
+      res.end("{}");
+    });
+    const result = await (await client(base)).viewerGet(resource, true);
+    expect(result.status).toBe("error");
+    expect(calls).toEqual(["/login"]);
+    expect(JSON.stringify(result)).not.toContain("synthetic-session");
+  });
+
+  it("does not follow a node redirect outside the YDB session path", async () => {
+    const calls: string[] = [];
+    const base = await listen((req, res) => {
+      calls.push(req.url ?? "");
+      if (req.url === "/login") {
+        return res.writeHead(200, { "Set-Cookie": session + "; Path=/viewer; HttpOnly; Secure" }).end();
+      }
+      if (req.url === resource && req.headers.cookie === session) return res.writeHead(307, { Location: forwarded }).end();
+      res.end("{}");
+    });
+    expect((await (await client(base)).viewerGet(resource, true)).status).toBe("error");
+    expect(calls).toEqual(["/login", resource]);
+  });
+
+  it.each([
     ["port", "foreign"], ["login", "foreign"], ["changed endpoint", forwarded.replace("nodelist", "tenantinfo")],
     ["lost query", forwarded.split("?")[0]], ["changed tenant", forwarded.replace("example", "other")],
     ["added filter", forwarded + "&database=other"], ["second hop", forwarded],
