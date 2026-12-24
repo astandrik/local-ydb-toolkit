@@ -145,46 +145,68 @@ For removal, record configured container IDs before a default plan. With no suff
 
 ### Anonymous viewer access
 
-For monitoring-only access, verify the loopback port and use the probe below.
-It makes one anonymous GET, prints only the status and exits successfully
-only for HTTP 401. It sends no cookies or credentials and follows no redirects.
+For monitoring-only access, use the probe below on a Unix host. Replace the
+placeholder with the selected profile's verified monitoring base URL. For
+HTTP, specify a loopback address and the actual port. Preserve any configured
+path prefix. Stop if the target or route is uncertain.
+
+The probe makes one anonymous GET with a ten-second overall deadline. It
+prints only the status and succeeds only for HTTP 401. It sends no cookies
+or credentials and follows no redirects.
 When the operator also authorizes the profile's YDB CLI check, use
 `local_ydb_auth_check` and require `viewerWhoamiStatus=401` on a hardened deployment.
 
 ```bash
-python3 -I - <<'PY'
+python3 -I - '<verified-monitoring-base-url>' <<'PY'
 from contextlib import closing
 from http.client import HTTPConnection, HTTPSConnection, HTTPException
+from urllib.parse import urlsplit
+import re
+import signal
 import ssl
 import sys
 
-public_host = None
 ca_file = None
+signal.signal(signal.SIGALRM, lambda *_: sys.exit("Viewer check timed out."))
+signal.alarm(10)
 
 try:
-    if public_host is None:
-        client = HTTPConnection("127.0.0.1", 8765, timeout=10)
-    else:
+    base = urlsplit(sys.argv[1])
+    port = base.port
+    prefix = base.path.rstrip("/")
+    if (not base.hostname or base.username is not None or base.query or base.fragment
+            or port == 0 or base.netloc.endswith(":")
+            or not re.fullmatch(r"(/[A-Za-z0-9._~-]+)*", prefix)
+            or any(part in (".", "..") for part in prefix.split("/"))):
+        sys.exit("Invalid monitoring URL")
+    if base.scheme == "http" and base.hostname in ("127.0.0.1", "::1") and port:
+        client = HTTPConnection(base.hostname, port, timeout=10)
+    elif base.scheme == "https":
         context = ssl.create_default_context(cafile=ca_file)
-        client = HTTPSConnection(public_host, timeout=10, context=context)
+        client = HTTPSConnection(base.hostname, port, timeout=10, context=context)
+    else:
+        sys.exit("Invalid monitoring URL")
     with closing(client):
-        client.request("GET", "/viewer/json/whoami")
+        client.request("GET", prefix + "/viewer/json/whoami")
         with client.getresponse() as response:
             status = response.status
 except (OSError, ValueError, HTTPException):
     sys.exit("Viewer check failed. Verify the endpoint and TLS configuration.")
+finally:
+    signal.alarm(0)
 
 print(status)
 sys.exit(0 if status == 401 else 1)
 PY
 ```
 
-Keep `public_host = None` for a local-only deployment. To check a separately
-approved public proxy, verify the hostname against the deployment configuration.
-Run the probe again with `public_host` set to that hostname, for example
-`"monitoring.example.invalid"`. Supply only a hostname, without credentials,
-a scheme or a path. For a private CA, set `ca_file` to the approved CA bundle.
-Stop on connection or certificate errors. Never disable TLS verification.
+Keep local-only checks on loopback. For a separately approved HTTPS proxy,
+verify the hostname, port and prefix against the deployment configuration.
+For example, `https://monitoring.example.invalid:8443/proxy/ydb` checks
+`/proxy/ydb/viewer/json/whoami` on port 8443. Omit the port only for standard
+HTTPS on 443. Use no userinfo, query string or fragment. For a private CA,
+set `ca_file` to the approved CA bundle. Stop on connection or certificate
+errors. Never disable TLS verification.
 
 Interpretation:
 

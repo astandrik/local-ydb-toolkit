@@ -209,9 +209,16 @@ test("viewer rejects an empty password before login", async (t) => {
   assert.equal(requests.length, 0);
 });
 
-test("anonymous viewer probe checks only the chosen endpoint and prints only its status", async (t) => {
+async function anonymousProbe() {
   const probe = bashBlocks(await reference("verification.md")).find((body) => body.includes("/viewer/json/whoami"));
-  assert.match(probe, /^python3 -I - <<'PY'/);
+  const marker = "python3 -I - '<verified-monitoring-base-url>' <<'PY'\n";
+  assert.ok(probe?.startsWith(marker) && probe.endsWith("\nPY"));
+  return probe.slice(marker.length, -3);
+}
+
+test("anonymous viewer probe checks only the chosen endpoint and prints only its status", async (t) => {
+  const input = await anonymousProbe();
+  const check = (url) => run("python3", ["-I", "-", url], { input });
   const requests = [];
   let status = 401;
   const server = createServer(async (req, res) => {
@@ -228,22 +235,51 @@ test("anonymous viewer probe checks only the chosen endpoint and prints only its
   await once(server, "listening");
   t.after(() => { server.closeAllConnections(); server.close(); });
   const port = server.address().port;
-  const local = probe.replace('"127.0.0.1", 8765', `"127.0.0.1", ${port}`);
-  assert.notEqual(local, probe);
-  for (const code of [401, 200, 302, 503]) {
+  const local = `http://127.0.0.1:${port}`;
+  for (const [code, prefix] of [[401, ""], [401, "/proxy/ydb/"], [200, ""], [302, ""], [503, ""]]) {
     status = code;
-    const result = await run("bash", ["--noprofile", "--norc", "-c", local]);
+    const result = await check(local + prefix);
     assert.equal(result.code, status === 401 ? 0 : 1, result.stderr);
     assert.equal(result.stdout, `${status}\n`);
     assertNoSecrets(result, []);
-    assert.deepEqual(requests.splice(0), [["GET", "/viewer/json/whoami", "", undefined, undefined]]);
+    const path = prefix.replace(/\/$/, "") + "/viewer/json/whoami";
+    assert.deepEqual(requests.splice(0), [["GET", path, "", undefined, undefined]]);
   }
-  const proxy = local.replace("public_host = None", `public_host = "127.0.0.1:${port}"`);
-  assert.notEqual(proxy, local);
-  const result = await run("bash", ["--noprofile", "--norc", "-c", proxy]);
+  for (const url of ["<verified-monitoring-base-url>", "http://127.0.0.1", `http://localhost:${port}`,
+    `http://user@127.0.0.1:${port}`, local + "?query", local + "#fragment", local + "/../other"]) {
+    const rejected = await check(url);
+    assert.equal(rejected.code, 1);
+    assert.match(rejected.stderr, /Invalid monitoring URL/);
+    assert.equal(rejected.stdout, "");
+  }
+  const result = await check(`https://127.0.0.1:${port}/proxy/ydb`);
   assert.equal(result.code, 1, "TLS must reject a plaintext listener");
   assert.equal(result.stdout, "");
   assert.deepEqual(requests, [], "no fallback to HTTP");
+});
+
+test("slow headers cannot extend the anonymous viewer deadline", async (t) => {
+  const probe = await anonymousProbe();
+  const input = probe.replace("signal.alarm(10)", "signal.alarm(1)");
+  assert.notEqual(input, probe);
+  let chunks = 0;
+  const server = createServer((req) => {
+    const socket = req.socket;
+    socket.write("HTTP/1.1 401 Unauthorized\r\nX-Slow: ");
+    const timer = setInterval(() => {
+      if (++chunks === 30) socket.end("\r\nContent-Length: 0\r\n\r\n");
+      else socket.write("a");
+    }, 100);
+    socket.once("close", () => clearInterval(timer));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const result = await run("python3", ["-I", "-", `http://127.0.0.1:${server.address().port}`], { input });
+  assert.ok(chunks > 0 && chunks < 30);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /Viewer check timed out/);
+  assert.equal(result.stdout, "");
 });
 
 async function credentialExamples() {
