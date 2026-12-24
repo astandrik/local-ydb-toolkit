@@ -9,7 +9,7 @@ The project uses separate MCP surfaces for separate trust boundaries.
 | --- | --- | --- |
 | `@astandrik/local-ydb-mcp` | Operate a configured Docker-based local YDB target | Local process, Docker, files, SSH, and YDB credentials available to the client |
 | Project website `/mcp` | Product discovery and installation guidance | Hosted, read-only, no local YDB access |
-| This documentation site's `/mcp` | Search and read published documentation | Hosted by Mintlify, no local YDB access |
+| Mintlify documentation MCP | Search and read documentation, submit feedback | Hosted by Mintlify, no local YDB access |
 | `https://mcp.mintlify.com` | Edit Mintlify content and propose pull requests | OAuth access to one Mintlify deployment |
 
 ## Operational MCP
@@ -20,9 +20,14 @@ exists.
 
 ## Documentation MCP
 
-Mintlify generates a read-only documentation MCP endpoint at `/mcp` on the docs
-domain. It can search and retrieve published pages. It cannot inspect Docker or
-execute `local_ydb_*` operations.
+Whether you read the docs on Mintlify or Docs7, connect your MCP client to
+`https://local-ydb-toolkit.mintlify.app/mcp`. This server can search the docs,
+retrieve pages, and submit feedback. It cannot edit published pages, inspect
+Docker, or run `local_ydb_*` tools.
+
+The [Docs7 site](https://astandrik-local-ydb-toolkit.docs7.io/) offers
+documentation search through WebMCP in compatible browsers. For links to
+the Markdown pages, see [`llms.txt`](https://astandrik-local-ydb-toolkit.docs7.io/llms.txt).
 
 ## Mintlify editing MCP
 
