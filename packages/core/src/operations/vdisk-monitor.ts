@@ -52,8 +52,8 @@ function resolveMonitor(ctx: ToolkitContext, raw: unknown): MonitorContainer {
 
 export async function inspectVDiskContainer(ctx: ToolkitContext, signal?: AbortSignal): Promise<MonitorContainer> {
   const format = '{"id":{{json .Id}},"bindings":{{json (index .NetworkSettings.Ports "8765/tcp")}},' +
-    '"requested":{{json (index .HostConfig.PortBindings "8765/tcp")}},"running":{{json .State.Running}},' +
-    '"mode":{{json .HostConfig.NetworkMode}},"networks":{{json .NetworkSettings.Networks}}}';
+    '"requested":{{with .HostConfig.PortBindings}}{{json (index . "8765/tcp")}}{{else}}null{{end}},' +
+    '"running":{{json .State.Running}},"mode":{{json .HostConfig.NetworkMode}},"networks":{{json .NetworkSettings.Networks}}}';
   try {
     const result = await ctx.client.run(ctx.client.docker(
       ["inspect", "--type", "container", "--format", format, "--", ctx.profile.staticContainer],
