@@ -28,38 +28,72 @@ requests with HTTP 401. Use the authenticated checks below for that deployment.
 
 Authenticated capabilities and node-list checks for hardened hosts:
 
-Use the manual procedure below with real credentials. The MCP node check,
-GraphShard check and aggregate status report can follow viewer redirects
-with a session cookie. A different port on the same host is a different
-origin. Verify the scheme, host, port, path prefix and database against the
-selected profile before substituting the monitoring URL and database below.
+Use the manual procedure below on Unix if your installed MCP client does
+not enforce the viewer redirect checks. A different port on the same host
+is a different origin. Verify the scheme, host, port, path prefix and database
+against the selected profile before substituting the monitoring URL and
+database below. The entire check has a 30-second deadline. Each JSON body
+is limited to 8 MiB. Stop on timeout or excess data.
 Use a private password file owned by the operator. Stop on missing access.
 Never print the login body, enable HTTP debug logging or save the cookie jar.
 
 ```bash
 python3 - <<'PY'
 import http.cookiejar
+import http.client
 import json
 import os
 import re
+import signal
 import stat
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
 monitoring_base_url = "<verified-monitoring-base-url>"
 password_file = "/path/to/root.password"
 database = "/local/example"
+check_tablets = False
+max_bytes = 8 * 1024 * 1024
 
-class ViewerRedirects(urllib.request.HTTPRedirectHandler):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urllib.parse.urlsplit(newurl)
-        if req.get_method() != "GET" or (target.scheme, target.netloc) != (origin.scheme, origin.netloc):
-            return None
-        if not re.fullmatch(r"/node/[0-9]+/viewer/json/(capabilities|nodelist)", target.path):
-            return None
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        return None
 
+def read_viewer(endpoint):
+    options = {
+        "capabilities": {},
+        "nodelist": {"enums": "true", "type": "any"},
+        "tabletinfo": {"enums": "true"},
+    }
+    query = urllib.parse.urlencode({"database": database, **options[endpoint]})
+    route = "/viewer/json/" + endpoint
+    url = base_url + route + "?" + query
+    try:
+        result = opener.open(url, timeout=10)
+    except urllib.error.HTTPError as error:
+        with error:
+            locations = error.headers.get_all("Location", [])
+            if error.code != 307 or len(locations) != 1:
+                raise
+            target = urllib.parse.urlsplit(urllib.parse.urljoin(url, locations[0]))
+            if ((target.scheme, target.netloc) != (origin.scheme, origin.netloc)
+                    or not re.fullmatch(r"/node/[0-9]+" + route, target.path)
+                    or target.query != query or target.fragment):
+                raise ValueError("Unexpected viewer redirect")
+        # A second hop is never followed.
+        result = opener.open(target.geturl(), timeout=10)
+    with result:
+        if result.status != 200:
+            raise ValueError("Unexpected viewer status")
+        body = result.read(max_bytes + 1)
+        if len(body) > max_bytes:
+            raise ValueError("Viewer response is too large")
+        return json.loads(body)
+
+signal.signal(signal.SIGALRM, lambda *_: sys.exit("Authenticated viewer verification failed: timeout."))
+signal.alarm(30)
 try:
     base_url = monitoring_base_url.rstrip("/")
     origin = urllib.parse.urlsplit(base_url)
@@ -75,12 +109,14 @@ try:
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) not in (0o400, 0o600):
             raise ValueError("Expected an owner-only credential file")
-        password = source.read().rstrip("\n")
+        if info.st_size > 65536:
+            raise ValueError("Unexpected credential size")
+        password = source.read(65537).rstrip("\n")
     if not password:
         raise ValueError("Empty password file")
     cookies = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), ViewerRedirects(), urllib.request.HTTPCookieProcessor(cookies)
+        urllib.request.ProxyHandler({}), NoRedirect(), urllib.request.HTTPCookieProcessor(cookies)
     )
     with opener.open(
         urllib.request.Request(
@@ -94,13 +130,10 @@ try:
         if response.status != 200 or not list(cookies):
             raise ValueError("Login did not establish a session")
 
-    query = urllib.parse.urlencode({"database": database})
-    with opener.open(base_url + "/viewer/json/capabilities?" + query, timeout=10) as response:
-        capabilities = json.load(response)
-    with opener.open(
-        base_url + "/viewer/json/nodelist?" + query + "&enums=true&type=any", timeout=10
-    ) as response:
-        nodes = json.load(response)
+    capabilities = read_viewer("capabilities")
+    nodes = read_viewer("nodelist")
+    if not isinstance(nodes, list):
+        raise ValueError("Unexpected node list")
     summary = {
         "graphShardExists": capabilities.get("Settings", {}).get("Database", {}).get("GraphShardExists"),
         "count": len(nodes),
@@ -109,16 +142,26 @@ try:
             for node in nodes
         ],
     }
-except (OSError, ValueError, TypeError, AttributeError):
+    if check_tablets:
+        tablets = read_viewer("tabletinfo").get("TabletStateInfo", [])
+        ids = [str(t.get("TabletId")) for t in tablets if t.get("Type") == "GraphShard"]
+        if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]*", ids[0]):
+            raise ValueError("Missing or ambiguous GraphShard tablet")
+        summary["graphShardTabletId"] = ids[0]
+except (OSError, ValueError, TypeError, AttributeError, RecursionError, http.client.HTTPException):
     sys.exit("Authenticated viewer verification failed. Check credentials, endpoint and response format.")
+finally:
+    signal.alarm(0)
 
 print(json.dumps(summary, separators=(",", ":")))
 PY
 ```
 
 Resolve `/login` from the monitoring origin and keep the configured prefix on viewer
-requests. The login field is `user`. Only same-origin redirects to the two node
-read endpoints are allowed. A login redirect or missing session is a failure.
+requests. The login field is `user`. Reject login redirects and missing sessions.
+A viewer GET may follow one HTTP 307 on the same origin to
+`/node/<id>/viewer/json/<endpoint>` with the original endpoint and entire
+query unchanged. This includes the selected database and every filter.
 
 For dynamic-node additions, use the exact container name from the selected profile. Inspect only the necessary log lines locally and redact sensitive fields before sharing.
 
@@ -250,11 +293,11 @@ Treat these as stronger than `admin database ... status` or BSC `FULL`.
 
 ## GraphShard
 
-Confirm `GraphShardExists=true` and exactly one GraphShard tablet using the
-approved viewer origin. Keep the same credential and redirect restrictions
-as in the authenticated example. Read the capability from
-`/viewer/json/capabilities` and the tablet ID from `/viewer/json/tabletinfo`
-for the same database with `enums=true`. Stop on missing or ambiguous identity.
+Set `check_tablets = True` in the authenticated example. Require
+`graphShardExists=true` and a single numeric `graphShardTabletId`.
+The `tabletinfo` read uses `enums=true` and the selected database. It may
+follow one same-origin 307 to `/node/<id>/viewer/json/tabletinfo` with that
+exact query. Stop on missing or ambiguous identity.
 
 For a verified numeric tablet ID, read
 `/tablets/app?TabletID=<tablet-id>&action=get_settings` on that origin.
