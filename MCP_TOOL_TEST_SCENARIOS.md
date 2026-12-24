@@ -949,6 +949,8 @@ Expect `executed: false`, an idle plan with one target, a `planId` and two byte 
 
 Expect a single FULL LogoBlobs request. `submitted` means the actor acknowledged it. Recheck without confirmation until idle and compare allocation, PDisk free space, health and application reads. If busy, wait. If the outcome is unknown, inspect the VDisk before taking further action. Never retry automatically or expect guaranteed savings.
 
+For an SSH profile, leave the monitoring port unpublished and use a single Docker network with a static private IPv4 address reachable from the SSH host. Expect an idle plan when the profile and Docker agree. A different address, dynamic IP, missing network or endpoint ID, or extra network must fail before login. Reconnecting the network between plan and confirmation must reject the old plan without sending a compaction request.
+
 ## Scenario 14: Destroy Stack
 
 Goal: remove tenant metadata, local-ydb nodes, Docker network, and profile storage from one tool.

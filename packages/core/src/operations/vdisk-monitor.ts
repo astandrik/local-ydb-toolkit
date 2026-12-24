@@ -13,26 +13,59 @@ function monitorBase(ctx: ToolkitContext): URL {
   return base;
 }
 
-const containerSchema = z.object({
-  id: z.string().regex(/^[a-f0-9]{64}$/),
-  bindings: z.tuple([z.object({ HostIp: z.literal("127.0.0.1"), HostPort: z.string().regex(/^[1-9]\d{0,4}$/) })]),
+const dockerId = z.string().regex(/^[a-f0-9]{64}$/);
+const loopback = z.tuple([z.object({ HostIp: z.literal("127.0.0.1"), HostPort: z.string().regex(/^[1-9]\d{0,4}$/) })]);
+const published = z.object({ id: dockerId, bindings: loopback });
+const privateContainer = z.object({
+  id: dockerId, running: z.literal(true), bindings: z.null(), requested: loopback.nullable(),
+  mode: z.string(),
+  networks: z.record(z.string(), z.object({
+    NetworkID: dockerId, EndpointID: dockerId, IPAddress: z.ipv4(),
+    IPAMConfig: z.object({ IPv4Address: z.ipv4() }),
+  })),
 });
 
-export async function inspectVDiskContainer(ctx: ToolkitContext, signal?: AbortSignal) {
-  const format = '{"id":{{json .Id}},"bindings":{{json (index .NetworkSettings.Ports "8765/tcp")}}}';
+interface MonitorContainer {
+  id: string;
+  base: URL;
+  attachment?: string;
+}
+
+function resolveMonitor(ctx: ToolkitContext, raw: unknown): MonitorContainer {
+  const local = published.safeParse(raw);
+  if (local.success) {
+    const { id, bindings } = local.data;
+    return { id, base: new URL(`http://127.0.0.1:${bindings[0].HostPort}`) };
+  }
+
+  // Never discover a new credential destination. Only accept the profile's exact static address.
+  const { id, mode, networks } = privateContainer.parse(raw);
+  const entries = Object.entries(networks);
+  if (entries.length !== 1 || mode !== ctx.profile.network || entries[0][0] !== mode) throw new Error();
+  const { IPAddress, IPAMConfig, NetworkID, EndpointID } = entries[0][1];
+  const [a, b] = IPAddress.split(".").map(Number);
+  const isPrivate = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  const base = new URL(`http://${IPAddress}:8765`);
+  if (!isPrivate || IPAddress !== IPAMConfig.IPv4Address || monitorBase(ctx).href !== base.href) throw new Error();
+  return { id, base, attachment: `${NetworkID}:${EndpointID}` };
+}
+
+export async function inspectVDiskContainer(ctx: ToolkitContext, signal?: AbortSignal): Promise<MonitorContainer> {
+  const format = '{"id":{{json .Id}},"bindings":{{json (index .NetworkSettings.Ports "8765/tcp")}},' +
+    '"requested":{{json (index .HostConfig.PortBindings "8765/tcp")}},"running":{{json .State.Running}},' +
+    '"mode":{{json .HostConfig.NetworkMode}},"networks":{{json .NetworkSettings.Networks}}}';
   try {
     const result = await ctx.client.run(ctx.client.docker(
       ["inspect", "--type", "container", "--format", format, "--", ctx.profile.staticContainer],
       { description: "Inspect static container monitoring binding", signal },
     ));
     if (result.ok && !result.timedOut) {
-      const { id, bindings } = containerSchema.parse(JSON.parse(result.stdout));
-      return { id, base: new URL(`http://127.0.0.1:${bindings[0].HostPort}`) };
+      return resolveMonitor(ctx, JSON.parse(result.stdout));
     }
   } catch {
     // Do not surface Docker or SSH diagnostics.
   }
-  throw new Error("Cannot verify the static container's loopback monitoring binding for VDisk compaction.");
+  throw new Error("Cannot verify the static container's loopback binding or private monitoring address for VDisk compaction.");
 }
 
 function actorPath(target: Target): string {

@@ -162,6 +162,8 @@ The server exposes 40 tools. This index is generated from the runtime tool regis
 
 Use `local_ydb_compact_vdisk` for FULL LogoBlobs compaction of one dynamic, single-VDisk group in the selected tenant's `<tenantPath>:<storagePoolKind>` pool. The initial call with `groupId` reads placement, health and monitoring state. Review the target, available space and recovery plan. An idle plan returns a `planId`. Only repeat the call with that ID and `confirm: true` after approval. Recheck without confirmation to observe activity, group allocation and PDisk free space. Acknowledgement does not prove completion. Stop on an unknown result. The tool leaves group count and Hive assignments unchanged.
 
+The tool supports a loopback binding for `8765/tcp` or an unpublished port on a private Docker network. For SSH profiles, the remote Docker host must be able to reach `monitoringBaseUrl`. For an unpublished port, set it to `http://<static-private-ip>:8765` and set `network` to the container's only network. The running container's IPv4 address must match its static RFC 1918 address in Docker IPAM. A public port binding blocks this check. Reconnecting the network invalidates the plan.
+
 ## Managed SQL/YQL
 
 `local_ydb_sql` uses YDB Query Service for managed YQL v1 against the selected configured local-ydb profile:
