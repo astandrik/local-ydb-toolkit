@@ -36,7 +36,7 @@ Use this skill to inspect, document, run, harden, troubleshoot, or generate and 
 - Read `references/mcp-tool-scenarios.md` when testing MCP tools, exercising the managed SQL safety matrix, planning structured schema generation/apply flows, or building reusable generate-then-validate-then-apply examples.
 - Read `references/history-and-non-goals.md` when cleaning docs, deciding what is reusable versus artifact noise, or reconciling stale hardening plans with final topology.
 - For a fresh installation, review [topology](references/topology.md), [authentication](references/auth-hardening.md) and [verification](references/verification.md) together.
-- Prefer the MCP read-only tools `local_ydb_inventory`, `local_ydb_status_report`, `local_ydb_healthcheck`, `local_ydb_database_status`, `local_ydb_container_logs`, and `local_ydb_storage_placement` over ad hoc shell diagnostics when they are available.
+- Prefer individual read-only checks within the approved scope. For monitoring-only access, use the [viewer checks](references/verification.md) without invoking Docker or the YDB CLI.
 
 ## Core Rules
 
@@ -47,7 +47,8 @@ Use this skill to inspect, document, run, harden, troubleshoot, or generate and 
 - Prefer exact GHCR patch tags such as `ghcr.io/ydb-platform/local-ydb:26.1.1.6`. Do not assume floating aliases like `:26.1` exist or are pullable.
 - When `local-ydb` behavior is unclear, search upstream `ydb-platform/ydb` source with `gh api search/code` and read matching files through `gh api repos/ydb-platform/ydb/contents/...`; use pinned commits from project docs when matching documented proto shapes.
 - Do not hardcode dynamic node IDs. Discover them through monitoring/node-list APIs.
-- For database-level diagnosis, run `local_ydb_status_report` first and then `local_ydb_healthcheck`; use `selfCheckResult`, issue types, and issue counts to decide whether to inspect storage, nodes, scheme, auth, or logs.
+- For database-level diagnosis with approved CLI access, start with `local_ydb_database_status` and `local_ydb_healthcheck`. Use `selfCheckResult`, issue types and counts to choose the next check.
+- With `rootPasswordFile` configured, the MCP viewer client can follow redirects with a session cookie. Use the bounded manual viewer procedure for real credentials. Reserve `local_ydb_nodes_check`, `local_ydb_graphshard_check` and `local_ydb_status_report` for controlled fixtures until the client enforces same-origin redirects. Check this constraint before operations that invoke node checks internally.
 - Check the `ok` field returned by `local_ydb_inventory` before reading inventory arrays. A Docker CLI, daemon, or inventory failure returns `ok=false` with a reason and is not evidence of an empty host; inventory-backed mutation planning must fail closed.
 - On a new target, use `local_ydb_check_prerequisites` to distinguish missing Docker CLI/files from an unavailable Docker daemon. The toolkit diagnoses daemon availability but never starts Docker automatically.
 - For new table schema DDL, prefer `local_ydb_generate_schema` with structured input, review/validate the generated script, then use `local_ydb_apply_schema`; applying still requires `confirm=true`.

@@ -2,18 +2,19 @@
 
 ## Tenant and Node State
 
-Use the MCP tool first when available:
+For monitoring-only access, skip the CLI calls. With permission to run the
+YDB CLI and database admin check, start with these individual operations.
+Neither requires a viewer session.
 
 ```json
-{ "tool": "local_ydb_status_report", "arguments": { "profile": "<profile>" } }
+{ "tool": "local_ydb_database_status", "arguments": { "profile": "<profile>" } }
 { "tool": "local_ydb_healthcheck", "arguments": { "profile": "<profile>" } }
 ```
 
 `local_ydb_healthcheck` wraps YDB's built-in `monitoring healthcheck --format json` self-check. Treat `selfCheckResult=GOOD` as the main database-level green signal; for other results, route by issue type before trying ad hoc shell diagnostics.
 
-For an isolated development stack, use `local_ydb_database_status` and
-`local_ydb_nodes_check`. For a manual check, use a read-only HTTP client on
-the selected host. Verify its loopback port first. Send only these anonymous
+For an isolated development stack, use a read-only HTTP client on the
+selected host. Verify its loopback port first. Send only these anonymous
 requests with a ten-second timeout, no cookies and no redirects.
 
 | Request on the local viewer | Check in the JSON response |
@@ -27,8 +28,11 @@ requests with HTTP 401. Use the authenticated checks below for that deployment.
 
 Authenticated capabilities and node-list checks for hardened hosts:
 
-Prefer `local_ydb_nodes_check` and `local_ydb_graphshard_check`. For manual
-verification, confirm the origin and database against the selected profile.
+Use the manual procedure below with real credentials. The MCP node check,
+GraphShard check and aggregate status report can follow viewer redirects
+with a session cookie. A different port on the same host is a different
+origin. Verify the scheme, host, port, path prefix and database against the
+selected profile before substituting the monitoring URL and database below.
 Use a private password file owned by the operator. Stop on missing access.
 Never print the login body, enable HTTP debug logging or save the cookie jar.
 
@@ -43,7 +47,7 @@ import sys
 import urllib.parse
 import urllib.request
 
-monitoring_base_url = "http://127.0.0.1:8765"
+monitoring_base_url = "<verified-monitoring-base-url>"
 password_file = "/path/to/root.password"
 database = "/local/example"
 
@@ -59,10 +63,11 @@ class ViewerRedirects(urllib.request.HTTPRedirectHandler):
 try:
     base_url = monitoring_base_url.rstrip("/")
     origin = urllib.parse.urlsplit(base_url)
-    if not origin.hostname or origin.username is not None or origin.query or origin.fragment:
+    if (not origin.hostname or origin.username is not None or origin.query or origin.fragment
+            or origin.port == 0 or origin.netloc.endswith(":")):
         raise ValueError("Invalid monitoring origin")
     if origin.scheme != "https" and not (
-        origin.scheme == "http" and origin.hostname in ("127.0.0.1", "::1")
+        origin.scheme == "http" and origin.hostname in ("127.0.0.1", "::1") and origin.port
     ):
         raise ValueError("Remote monitoring requires HTTPS")
     fd = os.open(password_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -245,9 +250,9 @@ Treat these as stronger than `admin database ... status` or BSC `FULL`.
 
 ## GraphShard
 
-Use `local_ydb_graphshard_check` to confirm the configured tenant has
-`GraphShardExists=true` and exactly one GraphShard tablet. For a manual check,
-use the authenticated viewer session above. Read the capability from
+Confirm `GraphShardExists=true` and exactly one GraphShard tablet using the
+approved viewer origin. Keep the same credential and redirect restrictions
+as in the authenticated example. Read the capability from
 `/viewer/json/capabilities` and the tablet ID from `/viewer/json/tabletinfo`
 for the same database with `enums=true`. Stop on missing or ambiguous identity.
 
@@ -262,7 +267,7 @@ before applying any change. Then recheck the backend and node health.
 
 ## Graph Data
 
-Use `local_ydb_nodes_check` and match the tenant's dynamic node by its IC port.
+Match the tenant's dynamic node by its IC port in the verified node list above.
 Use only that numeric node ID with the authenticated viewer. Read
 `/node/<node-id>/viewer/json/graph` with the metric name in `target`,
 Unix seconds in `from` and `until` and a bounded `maxDataPoints`.

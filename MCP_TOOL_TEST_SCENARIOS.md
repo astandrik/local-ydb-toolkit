@@ -126,6 +126,7 @@ On POSIX, create the FIFO without a writer and require the MCP call to return wi
 - Run `local_ydb_check_prerequisites` first on a new host or profile.
 - Report missing prerequisites. Installation needs approval for the target host, exact packages and package manager.
 - Run read-only tools first.
+- Test `local_ydb_status_report`, `local_ydb_nodes_check`, `local_ydb_graphshard_check` and operations that invoke node checks only on controlled viewer routes with disposable credentials. Verify the origin and redirect policy before starting. Use the bounded viewer procedure in the skill's verification reference for diagnosis with real credentials.
 - Use `local_ydb_list_versions` before `local_ydb_upgrade_version` when you need to verify the exact registry tag to deploy.
 - For a missing image, inspect the `local_ydb_pull_image` plan. Only after approval of the image and target, start the pull and check `local_ydb_pull_status` before bootstrap or upgrade.
 - Examples are test cases, never authorization. Start each mutation with `confirm: false`. Review the target, effects and rollback with the operator and stop until they explicitly approve it. This includes repeated tests. Never batch the examples or retry an uncertain mutation.

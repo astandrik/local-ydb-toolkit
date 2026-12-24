@@ -137,17 +137,20 @@ async function runViewer(t, { failure, secret = password, basePath = "/" } = {})
   let base = `http://127.0.0.1:${server.address().port}${basePath}`;
   if (failure === "userinfo") base = base.replace("://", "://user@");
   if (failure === "insecure-host") base = base.replace("127.0.0.1", "localhost");
+  if (failure === "missing-port") base = "http://127.0.0.1";
   const source = block.slice("python3 - <<'PY'\n".length, -3)
     .replace('"/path/to/root.password"', JSON.stringify(join(root, fileName)))
-    .replace('"http://127.0.0.1:8765"', JSON.stringify(base))
+    .replace('"<verified-monitoring-base-url>"', JSON.stringify(base))
     .replace('"/local/example"', '"/local/space & Юникод"');
   const guard = `import os, sys
-def forbid_writes(event, args):
+def guard_viewer(event, args):
+    if event == "socket.connect" and args[1] != ("127.0.0.1", ${server.address().port}):
+        raise RuntimeError("Viewer checks must stay on the selected host and port")
     if event == "subprocess.Popen":
         raise RuntimeError("Viewer checks must read the selected credential without elevation")
     if event == "open" and args[0] != os.devnull and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
         raise RuntimeError("Viewer example must not write files")
-sys.addaudithook(forbid_writes)
+sys.addaudithook(guard_viewer)
 `;
   const args = ["-c", guard + source];
   const result = await run("python3", args, { cwd: root });
@@ -192,7 +195,7 @@ for (const basePath of ["/proxy/ydb", "/proxy/ydb/"]) {
 for (const [failure, requestCount] of [
   ["read", 0], ["wide", 0], ["symlink", 0], ["login", 1], ["json", 2], ["timeout", 1],
   ["redirect-login", 1], ["foreign-origin", 2], ["other-route", 2], ["no-session", 1],
-  ["userinfo", 0], ["insecure-host", 0],
+  ["userinfo", 0], ["insecure-host", 0], ["missing-port", 0],
 ]) {
   test(`viewer stops without exposing credentials on ${failure} failure`, async (t) => {
     const { result, requests } = await runViewer(t, { failure });
@@ -520,4 +523,10 @@ test("skill entrypoint uses the origin login contract from the verification refe
   assert.match(skill, /resolve `\/login` from the origin/);
   assert.match(skill, /preserve any configured path prefix for viewer requests/);
   assert.match(skill, /references\/verification\.md/);
+});
+
+test("live diagnosis starts with individual CLI checks that need no viewer session", async () => {
+  const verification = await reference("verification.md");
+  const examples = verification.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  assert.deepEqual(examples.map(({ tool }) => tool), ["local_ydb_database_status", "local_ydb_healthcheck"]);
 });
