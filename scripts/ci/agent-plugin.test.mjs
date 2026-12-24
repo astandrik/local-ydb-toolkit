@@ -183,13 +183,19 @@ test("Gemini and Antigravity documentation preserves the supported install paths
     ),
   );
   assert(readme.includes("agy plugin import gemini"));
-  assert(readme.includes("https://geminicli.com/extensions/?name=local-ydb-toolkit"));
+  assert.equal(
+    readme.match(/\[Gemini CLI extension gallery\]\(([^)]+)\)/)?.[1],
+    "https://geminicli.com/extensions/?name=local-ydb-toolkit",
+  );
   assert.doesNotMatch(readme, /not listed in the Gemini extension gallery/);
 });
 
 test("the ClawHub install command targets the published skill, separate from the MCP server", () => {
-  assert(readme.includes("https://clawhub.ai/astandrik/skills/local-ydb"));
-  assert(readme.includes("clawhub install @astandrik/local-ydb"));
+  assert.equal(
+    readme.match(/\[Local YDB Toolkit on ClawHub\]\(([^)]+)\)/)?.[1],
+    "https://clawhub.ai/astandrik/skills/local-ydb",
+  );
+  assert(readme.includes("clawhub skill verify @astandrik/local-ydb --tag latest && clawhub install @astandrik/local-ydb"));
   assert(readme.includes("MIT-0"));
 });
 
