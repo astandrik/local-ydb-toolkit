@@ -183,11 +183,20 @@ test("Gemini and Antigravity documentation preserves the supported install paths
     ),
   );
   assert(readme.includes("agy plugin import gemini"));
-  assert(
-    readme.includes(
-      "The repository is not listed in the Gemini extension gallery until the owner adds the `gemini-cli-extension` GitHub topic",
-    ),
+  assert.equal(
+    readme.match(/\[Gemini CLI extension gallery\]\(([^)]+)\)/)?.[1],
+    "https://geminicli.com/extensions/?name=local-ydb-toolkit",
   );
+  assert.doesNotMatch(readme, /not listed in the Gemini extension gallery/);
+});
+
+test("the ClawHub install command targets the published skill, separate from the MCP server", () => {
+  assert.equal(
+    readme.match(/\[Local YDB Toolkit on ClawHub\]\(([^)]+)\)/)?.[1],
+    "https://clawhub.ai/astandrik/skills/local-ydb",
+  );
+  assert(readme.includes("clawhub skill verify @astandrik/local-ydb --tag latest && clawhub install @astandrik/local-ydb"));
+  assert(readme.includes("MIT-0"));
 });
 
 test("repo marketplace exposes the plugin root with explicit policy", () => {

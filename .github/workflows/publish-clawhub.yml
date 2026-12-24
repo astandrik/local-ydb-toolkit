@@ -1,0 +1,61 @@
+name: Publish ClawHub skill
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "skills/local-ydb/**"
+      - "!skills/local-ydb/**/.gitkeep"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Check the release without uploading files
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: clawhub-local-ydb
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'astandrik/local-ydb-toolkit' && github.ref == 'refs/heads/main'
+    environment: clawhub
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Install the pinned ClawHub CLI
+        working-directory: ${{ runner.temp }}
+        run: npm install --prefix ./clawhub-cli --no-save --ignore-scripts --no-audit --no-fund clawhub@0.28.3
+
+      - name: Reject stale skill revisions on reruns
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current=$(gh api "repos/$GITHUB_REPOSITORY/contents/skills?ref=main" --jq '.[] | select(.name == "local-ydb" and .type == "dir") | .sha')
+          test "$(git rev-parse HEAD:skills/local-ydb)" = "$current"
+
+      - name: Publish changed content and check the public version
+        env:
+          CLAWHUB_TOKEN: ${{ secrets.CLAWHUB_TOKEN }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          umask 077
+          export CLAWHUB_CONFIG_PATH="$RUNNER_TEMP/clawhub-config.json"
+          trap 'rm -f -- "$CLAWHUB_CONFIG_PATH"' EXIT
+          jq -en '{registry: "https://clawhub.ai", token: env.CLAWHUB_TOKEN | select(length > 0)}' > "$CLAWHUB_CONFIG_PATH"
+          unset CLAWHUB_TOKEN
+          export PATH="$RUNNER_TEMP/clawhub-cli/node_modules/.bin:$PATH"
+          node scripts/ci/publish-clawhub.mjs
