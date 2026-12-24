@@ -124,11 +124,11 @@ On POSIX, create the FIFO without a writer and require the MCP call to return wi
 ## Global Rules
 
 - Run `local_ydb_check_prerequisites` first on a new host or profile.
-- If `local_ydb_check_prerequisites` reports installable packages, review its plan-only output and then use `confirm: true` to install supported host helpers before trying deeper checks.
+- Report missing prerequisites. Installation needs approval for the target host, exact packages and package manager.
 - Run read-only tools first.
 - Use `local_ydb_list_versions` before `local_ydb_upgrade_version` when you need to verify the exact registry tag to deploy.
-- If an image is not already present on the target host, use `local_ydb_pull_image(confirm=true)` and poll `local_ydb_pull_status` before bootstrap or upgrade.
-- For mutating tools, call plan-only once before `confirm: true` unless you are deliberately smoke-testing an idempotent path.
+- For a missing image, inspect the `local_ydb_pull_image` plan. Only after approval of the image and target, start the pull and check `local_ydb_pull_status` before bootstrap or upgrade.
+- Examples are test cases, never authorization. Start each mutation with `confirm: false`. Review the target, effects and rollback with the operator and stop until they explicitly approve it. This includes repeated tests. Never batch the examples or retry an uncertain mutation.
 - Do not test `cleanup_storage` against active volumes or paths.
 - Do not mix static and dynamic image tags inside one profile.
 - For stable GHCR tests, use the exact patch tag `ghcr.io/ydb-platform/local-ydb:26.1.1.6`.
@@ -193,10 +193,7 @@ Calls:
 { "tool": "local_ydb_sql", "arguments": { "profile": "ghcr261-clean", "action": "explain", "script": "CREATE TABLE `managed_sql_ctas_explain` (PRIMARY KEY (id)) WITH (STORE = COLUMN) AS SELECT id, value FROM `managed_sql_smoke`;" } }
 { "tool": "local_ydb_sql", "arguments": { "profile": "ghcr261-clean", "action": "query", "script": "SELECT value FROM AS_TABLE($items) ORDER BY value;", "maxRows": 2, "maxOutputBytes": 65536, "parameters": { "items": { "type": { "kind": "list", "item": { "kind": "struct", "fields": [{ "name": "value", "type": { "kind": "primitive", "name": "Int32" } }] } }, "value": [{ "value": 0 }, { "value": 1 }, { "value": 2 }] } } } }
 { "tool": "local_ydb_sql", "arguments": { "profile": "ghcr261-clean", "action": "query", "script": "SELECT $large AS first; SELECT $large AS second;", "maxOutputBytes": 256, "parameters": { "large": { "type": { "kind": "primitive", "name": "Utf8" }, "value": "<replace with an actual string of at least 4096 characters>" } } } }
-{ "tool": "local_ydb_sql", "arguments": { "profile": "ghcr261-clean", "action": "query", "script": "SELECT $text AS text;", "parameters": { "text": { "type": { "kind": "primitive", "name": "Utf8" }, "value": "\ud800" } } } }
-{ "tool": "local_ydb_sql", "arguments": { "profile": "ghcr261-clean", "action": "query", "script": "SELECT $record;", "parameters": { "record": { "type": { "kind": "struct", "fields": [{ "name": "\ud800", "type": { "kind": "primitive", "name": "Utf8" } }] }, "value": { "\ud800": "value" } } } } }
-{ "tool": "local_ydb_sql", "arguments": { "profile": "ghcr261-clean", "action": "query", "script": "SELECT \"\ud800\" AS text;" } }
-{ "tool": "local_ydb_sql", "arguments": { "profile": "ghcr261-clean", "action": "query", "script": "SELECT $path AS path;", "parameters": { "path": { "type": { "kind": "primitive", "name": "Utf8" }, "value": "<replace with this profile's configured rootPasswordFile path>" } } } }
+{ "tool": "local_ydb_sql", "arguments": { "profile": "ghcr261-clean", "action": "query", "script": "SELECT $path AS path;", "parameters": { "path": { "type": { "kind": "primitive", "name": "Utf8" }, "value": "<synthetic credential path from the test fixture>" } } } }
 ```
 
 Expected:
@@ -208,7 +205,8 @@ Expected:
 - Parameter names are bare names, declarations are generated deterministically, and response metadata contains canonical parameter types with configured credential paths redacted but does not echo supplied parameter values. Selected result rows can still contain those values.
 - `maxRows` truncates a result set only between complete rows; the first row-limit hit stops all further result capture (read-only execution cancels, confirmed `NoTx` drains). `maxOutputBytes` is shared across captured issues, plan/AST, metadata, and rows.
 - The byte-limit call's placeholder is documentation only; replace it with an actual value of at least 4096 characters, or an equivalent fixture that reliably exceeds the 256-byte capture budget.
-- All three lone-surrogate calls are rejected before Query Service execution: they probe an Utf8 parameter, a Struct field name, and the script itself. Replace the credential-path placeholder with the selected profile's exact configured path; the returned row string is `<redacted>`.
+- Test malformed Unicode offline. The toolkit's SQL tests cover a lone surrogate in a Utf8 value, a Struct field name and the script text. Require rejection before contacting the Query Service. Do not send malformed payloads over the live connection.
+- For the redaction test use a disposable profile with a dummy credential path and no real secrets. The returned row string must be `<redacted>`.
 - Result rows are arrays aligned with `columns`; their strings, nested object keys, and column names/types undergo recursive redaction for configured credential paths, the loaded root password, and recognized credential assignments. Colliding redacted keys retain every value through deterministic numeric suffixes, and redaction expansion remains charged to `outputBytes`. Inspect `outcome`, truncation flags, and `outputBytes` rather than treating partial output as success.
 - On an authenticated Linux SSH profile with Docker-internal gRPC, `query`, `explain`, plan-only `execute`, and `local_ydb_apply_schema action=validate` succeed without host port publication. Credential read, Docker target resolution, SSH listener setup, YDB readiness, session creation, session attach, and query execution failures return safe phase-specific diagnostics.
 - Cleanup drops `managed_sql_smoke` even when an earlier check fails.
@@ -627,43 +625,46 @@ Avoid:
 
 ## Scenario 7: Dump and Restore
 
-Goal: prove backup/restore on a clean GHCR stack.
+Use synthetic data only. Do not copy a working database into a test stack.
+Prepare two disposable profiles called `fixture-source` and `fixture-target` in a
+private test config. These are local aliases you must configure before testing.
+Give them separate containers, networks, volumes, ports and credentials.
+Use mandatory authentication on both, isolated from other clients. Keep the
+destination empty. Give each profile its own private `dumpHostPath`.
 
-Profiles:
-
-- source: `local`
-- target: `ghcr261-clean`
-
-Calls:
-
-```json
-{ "tool": "local_ydb_dump_tenant", "arguments": { "profile": "local", "confirm": true, "dumpName": "pre-auth-mcp-20260425" } }
-{ "tool": "local_ydb_list_dumps", "arguments": { "profile": "ghcr261-clean" } }
-{ "tool": "local_ydb_restore_tenant", "arguments": { "profile": "ghcr261-clean", "confirm": true, "dumpName": "pre-auth-mcp-20260425" } }
-{ "tool": "local_ydb_tenant_check", "arguments": { "profile": "ghcr261-clean" } }
-{ "tool": "local_ydb_graphshard_check", "arguments": { "profile": "ghcr261-clean" } }
-```
-
-Path-level example:
+Check both endpoints first. Stop unless anonymous access is denied and the
+intended authenticated account can access each tenant.
 
 ```json
-{ "tool": "local_ydb_dump_tenant", "arguments": { "profile": "local", "confirm": true, "dumpName": "one-table-smoke", "path": "dir/table" } }
-{ "tool": "local_ydb_restore_tenant", "arguments": { "profile": "ghcr261-clean", "confirm": true, "dumpName": "one-table-smoke", "path": ".", "describePaths": ["dir/table"], "countQueries": [{ "label": "dir/table rows", "query": "SELECT COUNT(*) FROM `dir/table`;" }] } }
+{ "tool": "local_ydb_auth_check", "arguments": { "profile": "fixture-source" } }
+{ "tool": "local_ydb_auth_check", "arguments": { "profile": "fixture-target" } }
 ```
 
-For dump, `path` is the source object or directory for `ydb tools dump -p`. For restore, `path` is the destination directory for `ydb tools restore -p`; restoring a single table dump back under the tenant root normally uses `path: "."`.
+### Whole-tenant rehearsal
 
-Expected:
+```json
+{ "tool": "local_ydb_dump_tenant", "arguments": { "profile": "fixture-source", "confirm": false, "dumpName": "synthetic-tenant" } }
+{ "tool": "local_ydb_list_dumps", "arguments": { "profile": "fixture-target" } }
+{ "tool": "local_ydb_restore_tenant", "arguments": { "profile": "fixture-target", "confirm": false, "dumpName": "synthetic-tenant" } }
+```
 
-- dump helper container runs with `--entrypoint /bin/bash`
-- list-dumps reports dump directories that contain a `tenant` folder
-- restore helper container runs with `--entrypoint /bin/bash`
-- restored tenant returns `.metadata  .sys`
-- GraphShard exists after restore
+### Single-table rehearsal
 
-Avoid:
+Use a fresh empty target for this alternative. The dump `path` names the source
+object. The restore `path` names the destination directory.
 
-- assuming the helper image entrypoint can run arbitrary shell commands without `--entrypoint /bin/bash`
+```json
+{ "tool": "local_ydb_dump_tenant", "arguments": { "profile": "fixture-source", "confirm": false, "dumpName": "synthetic-table", "path": "dir/table" } }
+{ "tool": "local_ydb_list_dumps", "arguments": { "profile": "fixture-target" } }
+{ "tool": "local_ydb_restore_tenant", "arguments": { "profile": "fixture-target", "confirm": false, "dumpName": "synthetic-table", "path": ".", "describePaths": ["dir/table"], "countQueries": [{ "label": "dir/table rows", "query": "SELECT COUNT(*) FROM `dir/table`;" }] } }
+```
+
+### Execution boundaries for either rehearsal
+
+1. Run each call separately. Review the dump plan, including `--entrypoint /bin/bash` and the exact source and destination. Require a new dump name and explicit approval before repeating that call with `confirm: true`.
+2. After success, transfer only the approved synthetic dump to the target's private dump directory. Verify integrity, the `tenant` folder and the permissions to be restored. Require a successful listing with that exact name and no incomplete marker. Never use a stale dump after a failed step.
+3. Review the restore plan and rollback. Require fresh approval for the empty target before repeating the restore with `confirm: true`. On failure keep the target isolated and the source intact.
+4. Check `local_ydb_tenant_check`, expected metadata and synthetic row counts, grants, `local_ydb_auth_check` and `local_ydb_graphshard_check` where required. Keep clients blocked if any check fails.
 
 ## Scenario 8: Auth Artifact Preparation
 
@@ -858,11 +859,15 @@ Avoid:
 - using any `startIndex <= 3`; configured indexes belong to the declarative topology
 - adding many nodes at once on a live auth stack without first checking logs and `nodelist`
 
-Rollback:
+Plan rollback one node at a time. Confirm its identity against the original
+inventory and review the plan with the operator. After an approved removal
+verify tenant health and the remaining node IDs before planning the next one.
 
-```bash
-docker rm -f ydb-dyn-example-ghcr261-4 ydb-dyn-example-ghcr261-5
+```json
+{ "tool": "local_ydb_remove_dynamic_nodes", "arguments": { "profile": "ghcr261-auth", "confirm": false, "containers": ["ydb-dyn-example-ghcr261-5"] } }
 ```
+
+Repeat the plan for `ydb-dyn-example-ghcr261-4` only after those checks pass.
 
 ## Scenario 12: Remove Extra Dynamic Nodes
 
@@ -902,7 +907,9 @@ Avoid:
 - treating the profile's main `dynamicContainer` as removable through this tool
 - assuming default removal can select configured suffixes
 - using `nodeIds` for the base dynamic node; only IDs that resolve to suffix containers are removable
-- removing multiple extra nodes at once on a live stack without checking `nodelist` after each removal
+
+On a live stack, limit an approved removal to one identified node. Stop and
+check `nodelist`, node health and tenant reads before requesting approval for another.
 
 ## Scenario 13: Add Storage Groups
 
@@ -941,13 +948,13 @@ Use a disposable tenant with a dedicated, operational erasure=none group. Replac
 { "tool": "local_ydb_compact_vdisk", "arguments": { "profile": "ghcr261-auth", "groupId": 2147483661, "confirm": false } }
 ```
 
-Expect `executed: false`, an idle plan with one target, a `planId` and two byte counters. A missing, ambiguous or unhealthy target must never send a compact request. Verify a missing or stale plan ID is rejected on confirmation. Proceed only after explicit approval and substitute the reviewed fingerprint.
+Expect `executed: false`, an idle plan with one target, a `planId` and two byte counters. A missing, ambiguous or unhealthy target must never send a compact request. Test missing or stale plan IDs only with a mock backend that cannot send compaction requests. Stop after the real plan until the operator explicitly approves this one group, the maintenance window and the verified backup. The example below requires the corresponding reviewed fingerprint.
 
 ```json
 { "tool": "local_ydb_compact_vdisk", "arguments": { "profile": "ghcr261-auth", "groupId": 2147483661, "planId": "<reviewed-plan-id>", "confirm": true } }
 ```
 
-Expect a single FULL LogoBlobs request. `submitted` means the actor acknowledged it. Recheck without confirmation until idle and compare allocation, PDisk free space, health and application reads. If busy, wait. If the outcome is unknown, inspect the VDisk before taking further action. Never retry automatically or expect guaranteed savings.
+The approved execution sends one FULL LogoBlobs request. `submitted` is an acknowledgement only. For observation use `confirm: false` on the same group within the agreed window. Compare allocation, PDisk free space, health and application reads when idle. Stop on failure, timeout or unknown state. Never resubmit or assume savings.
 
 For an SSH profile, leave the monitoring port unpublished and use a single Docker network with a static private IPv4 address reachable from the SSH host. Expect an idle plan when the profile and Docker agree. A different address, dynamic IP, missing network or endpoint ID, or extra network must fail before login. Reconnecting the network between plan and confirmation must reject the old plan without sending a compaction request.
 
@@ -964,7 +971,7 @@ Calls:
 { "tool": "local_ydb_destroy_stack", "arguments": { "profile": "ghcr-rebuild-clean", "confirm": false } }
 ```
 
-Optional shared-host-path cleanup:
+Optional plan inspection for a dedicated disposable profile only. Keep both deletion flags off for any shared or unidentified path.
 
 ```json
 { "tool": "local_ydb_destroy_stack", "arguments": { "profile": "ghcr-rebuild-clean", "confirm": false, "removeDumpHostPath": true, "removeAuthArtifacts": true } }
@@ -972,20 +979,23 @@ Optional shared-host-path cleanup:
 
 Expected:
 
-- plan-only output removes tenant metadata first when the static node is reachable
+- plan-only output lists tenant metadata removal first when the static node is reachable
 - extra dynamic nodes are removed before the profile's main dynamic container
 - the static container, Docker network, and Docker volume are removed
 - bind-mounted data is not deleted unless `removeBindMountPath: true`
 - auth files and dump directories are not deleted unless explicitly requested
 
-Avoid:
-
-- enabling host-path deletion flags on shared paths without checking whether other profiles use them
-- using this tool with `confirm=true` on a profile you still need without first taking a dump
+Stop after inspecting these plans. Actual teardown requires explicit approval
+for every target, verified isolation from other profiles and a tested recovery
+path for any retained data. Never remove shared paths or credentials.
 
 ## Scenario 15: Reduce Storage Groups By Rebuild
 
 Goal: reduce a tenant pool from a larger `NumGroups` back to a smaller one without relying on an unverified live shrink path.
+
+Use synthetic data on an isolated disposable stack. The automated rebuild
+restores data before reapplying authentication. For working data, stop at
+the plan and use a separate authenticated recovery target instead.
 
 Profile:
 `ghcr261-auth`
@@ -1015,6 +1025,10 @@ Avoid:
 ## Scenario 15A: Version Upgrade By Rebuild
 
 Goal: upgrade a working profile to a specific image tag without reusing the old volume in place.
+
+Use synthetic data on an isolated disposable stack. The automated rebuild
+restores data before reapplying authentication. For working data, stop at
+the plan and use a separate authenticated recovery target instead.
 
 Profile:
 `ghcr261-auth`
@@ -1054,13 +1068,13 @@ Avoid:
 
 ## Scenario 16: Cleanup Candidates
 
-Goal: test the dangerous cleanup tool only on disposable targets.
+Goal: inspect the cleanup plan for an isolated, disposable target. Stop on any unknown path, shared volume or missing rollback evidence.
 
 Recommended disposable targets:
 
 - stale rehearsal volumes discovered by `storage_leftovers`
 - old test dump directories under `/tmp/local-ydb-dump/...`
-- explicitly unused side-by-side rehearsal volumes such as `ydb-local-data-ghcr-clean` only after you have decided they are no longer needed
+- a rehearsal volume only after the owner confirms the exact volume and all consumers are gone
 
 Calls:
 
@@ -1072,7 +1086,7 @@ Calls:
 
 Expected:
 
-- plan-only output includes the exact `docker volume rm` or `rm -rf` target
+- plan-only output identifies the exact volume or directory and leaves it untouched
 - unsafe targets like `/tmp`, `/var/lib/docker`, or unrelated names are rejected by validation
 
 Avoid:
@@ -1115,7 +1129,6 @@ Field-proven successful stack in this repo:
 - image: `ghcr.io/ydb-platform/local-ydb:26.1.1.6`
 - clean profile: `ghcr261-clean`
 - auth profile: `ghcr261-auth`
-- dump name used successfully: `pre-auth-mcp-20260425`
 - auth files:
   `/tmp/local-ydb-auth/config.auth.yaml`
   `/tmp/local-ydb-auth/root.password`
