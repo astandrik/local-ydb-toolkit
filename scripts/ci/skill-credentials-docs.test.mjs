@@ -72,7 +72,7 @@ test("the old printf JSON contract fails for quotes and backslashes", async () =
   assert.notEqual(JSON.parse(slash.stdout).password, "fixture\\test");
 });
 
-async function runViewer(t, { failure, secret = password, basePath = "/" } = {}) {
+async function runViewer(t, { failure, secret = password, basePath = "/", tablets = false } = {}) {
   const root = await fixture(t);
   await writeFile(join(root, "password"), secret + "\n", { mode: 0o600 });
   const file = join(root, "password");
@@ -110,20 +110,41 @@ async function runViewer(t, { failure, secret = password, basePath = "/" } = {})
         response.writeHead(200, { "Set-Cookie": `ydb_session_id=${cookie}; Path=/; HttpOnly` });
         response.end();
       }
+    } else if (failure === "slow-body") {
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.write("{");
+      const interval = setInterval(() => response.write(" "), 100);
+      response.once("close", () => clearInterval(interval));
+    } else if (failure === "oversized") {
+      response.end(JSON.stringify({ value: "x".repeat(8192) }));
     } else if (failure === "json") {
       response.end("not JSON: " + password);
-    } else if (request.url.startsWith(`${viewerPrefix}/viewer/json/capabilities?`)) {
+    } else if (request.url.startsWith(`${viewerPrefix}/viewer/json/`)) {
+      const { pathname, search } = new URL(request.url, "http://localhost");
+      const route = "/node/1" + pathname.slice(viewerPrefix.length);
       const redirect = {
-        "foreign-origin": foreign,
-        "other-route": "/node/1/viewer/json/other",
-      }[failure] ?? "/node/1/viewer/json/capabilities";
+        "foreign-origin": foreign + search,
+        "other-route": "/node/1/viewer/json/other" + search,
+        "switched-endpoint": "/node/1/viewer/json/nodelist" + search,
+        "missing-database": route,
+        "changed-database": route + "?database=other",
+        "added-query": route + search + "&database=other",
+      }[failure] ?? route + search;
       response.writeHead(307, { Location: redirect });
       response.end();
-    } else if (request.url === "/node/1/viewer/json/capabilities" || request.url.startsWith(`${viewerPrefix}/viewer/json/nodelist?`)) {
+    } else if (request.url.startsWith("/node/1/viewer/json/")) {
+      if (failure === "second-hop") {
+        response.writeHead(307, { Location: request.url.replace("/node/1/", "/node/2/") });
+        response.end();
+        return;
+      }
       response.setHeader("Content-Type", "application/json");
-      response.end(JSON.stringify(request.url.includes("capabilities")
-        ? { Settings: { Database: { GraphShardExists: true } } }
-        : [{ Id: 1, Address: "localhost", Port: 19002 }]));
+      const responses = {
+        capabilities: { Settings: { Database: { GraphShardExists: true } } },
+        nodelist: [{ Id: 1, Address: "localhost", Port: 19002 }],
+        tabletinfo: { TabletStateInfo: [{ Type: "GraphShard", TabletId: "123" }] },
+      };
+      response.end(JSON.stringify(responses[request.url.split("?")[0].split("/").at(-1)]));
     } else {
       response.writeHead(404);
       response.end("Unknown fixture route");
@@ -137,17 +158,23 @@ async function runViewer(t, { failure, secret = password, basePath = "/" } = {})
   let base = `http://127.0.0.1:${server.address().port}${basePath}`;
   if (failure === "userinfo") base = base.replace("://", "://user@");
   if (failure === "insecure-host") base = base.replace("127.0.0.1", "localhost");
-  const source = block.slice("python3 - <<'PY'\n".length, -3)
+  if (failure === "missing-port") base = "http://127.0.0.1";
+  let source = block.slice("python3 - <<'PY'\n".length, -3)
     .replace('"/path/to/root.password"', JSON.stringify(join(root, fileName)))
-    .replace('"http://127.0.0.1:8765"', JSON.stringify(base))
+    .replace('"<verified-monitoring-base-url>"', JSON.stringify(base))
     .replace('"/local/example"', '"/local/space & Юникод"');
+  if (failure === "slow-body") source = source.replace("signal.alarm(30)", "signal.alarm(1)");
+  if (failure === "oversized") source = source.replace("max_bytes = 8 * 1024 * 1024", "max_bytes = 4096");
+  if (tablets) source = source.replace("check_tablets = False", "check_tablets = True");
   const guard = `import os, sys
-def forbid_writes(event, args):
+def guard_viewer(event, args):
+    if event == "socket.connect" and args[1] != ("127.0.0.1", ${server.address().port}):
+        raise RuntimeError("Viewer checks must stay on the selected host and port")
     if event == "subprocess.Popen":
         raise RuntimeError("Viewer checks must read the selected credential without elevation")
     if event == "open" and args[0] != os.devnull and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
         raise RuntimeError("Viewer example must not write files")
-sys.addaudithook(forbid_writes)
+sys.addaudithook(guard_viewer)
 `;
   const args = ["-c", guard + source];
   const result = await run("python3", args, { cwd: root });
@@ -162,9 +189,9 @@ test("viewer sends encoded credentials, keeps cookies in memory and follows redi
     const { result, requests } = await runViewer(t, { secret });
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(JSON.parse(requests[0].body), { user: "root", password: secret });
-    assert.equal(requests.length, 4);
+    assert.equal(requests.length, 5);
     for (const request of requests.slice(1)) assert.equal(request.cookie, `ydb_session_id=${cookie}`);
-    for (const request of [requests[1], requests[3]]) {
+    for (const request of requests.slice(1)) {
       assert.equal(new URL(request.url, "http://localhost").searchParams.get("database"), "/local/space & Юникод");
     }
     assert.deepEqual(JSON.parse(result.stdout), {
@@ -175,15 +202,18 @@ test("viewer sends encoded credentials, keeps cookies in memory and follows redi
 
 for (const basePath of ["/proxy/ydb", "/proxy/ydb/"]) {
   test(`viewer resolves login from origin and keeps prefix ${basePath}`, async (t) => {
-    const { result, requests } = await runViewer(t, { basePath });
+    const { result, requests } = await runViewer(t, { basePath, tablets: true });
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(requests.map(({ url }) => new URL(url, "http://localhost").pathname), [
-      "/login", "/proxy/ydb/viewer/json/capabilities", "/node/1/viewer/json/capabilities", "/proxy/ydb/viewer/json/nodelist",
+      "/login", "/proxy/ydb/viewer/json/capabilities", "/node/1/viewer/json/capabilities",
+      "/proxy/ydb/viewer/json/nodelist", "/node/1/viewer/json/nodelist",
+      "/proxy/ydb/viewer/json/tabletinfo", "/node/1/viewer/json/tabletinfo",
     ]);
     assert.deepEqual(JSON.parse(requests[0].body), { user: "root", password });
     for (const request of requests.slice(1)) assert.equal(request.cookie, `ydb_session_id=${cookie}`);
     assert.equal(JSON.parse(result.stdout).graphShardExists, true);
-    for (const request of [requests[1], requests[3]]) {
+    assert.equal(JSON.parse(result.stdout).graphShardTabletId, "123");
+    for (const request of requests.slice(1)) {
       assert.equal(new URL(request.url, "http://localhost").searchParams.get("database"), "/local/space & Юникод");
     }
   });
@@ -192,7 +222,9 @@ for (const basePath of ["/proxy/ydb", "/proxy/ydb/"]) {
 for (const [failure, requestCount] of [
   ["read", 0], ["wide", 0], ["symlink", 0], ["login", 1], ["json", 2], ["timeout", 1],
   ["redirect-login", 1], ["foreign-origin", 2], ["other-route", 2], ["no-session", 1],
-  ["userinfo", 0], ["insecure-host", 0],
+  ["changed-database", 2], ["missing-database", 2], ["added-query", 2], ["switched-endpoint", 2],
+  ["second-hop", 3], ["slow-body", 2], ["oversized", 2],
+  ["userinfo", 0], ["insecure-host", 0], ["missing-port", 0],
 ]) {
   test(`viewer stops without exposing credentials on ${failure} failure`, async (t) => {
     const { result, requests } = await runViewer(t, { failure });
@@ -207,6 +239,79 @@ test("viewer rejects an empty password before login", async (t) => {
   const { result, requests } = await runViewer(t, { secret: "" });
   assert.equal(result.code, 1);
   assert.equal(requests.length, 0);
+});
+
+async function anonymousProbe() {
+  const probe = bashBlocks(await reference("verification.md")).find((body) => body.includes("/viewer/json/whoami"));
+  const marker = "python3 -I - '<verified-monitoring-base-url>' <<'PY'\n";
+  assert.ok(probe?.startsWith(marker) && probe.endsWith("\nPY"));
+  return probe.slice(marker.length, -3);
+}
+
+test("anonymous viewer probe checks only the chosen endpoint and prints only its status", async (t) => {
+  const input = await anonymousProbe();
+  const check = (url) => run("python3", ["-I", "-", url], { input });
+  const requests = [];
+  let status = 401;
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    requests.push([req.method, req.url, body, req.headers.authorization, req.headers.cookie]);
+    res.writeHead(status, {
+      Location: "/unexpected",
+      "Set-Cookie": `ydb_session_id=${cookie}; Path=/; HttpOnly; Secure; SameSite=Strict`,
+    });
+    res.end(password + token + cookie);
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const port = server.address().port;
+  const local = `http://127.0.0.1:${port}`;
+  for (const [code, prefix] of [[401, ""], [401, "/proxy/ydb/"], [200, ""], [302, ""], [503, ""]]) {
+    status = code;
+    const result = await check(local + prefix);
+    assert.equal(result.code, status === 401 ? 0 : 1, result.stderr);
+    assert.equal(result.stdout, `${status}\n`);
+    assertNoSecrets(result, []);
+    const path = prefix.replace(/\/$/, "") + "/viewer/json/whoami";
+    assert.deepEqual(requests.splice(0), [["GET", path, "", undefined, undefined]]);
+  }
+  for (const url of ["<verified-monitoring-base-url>", "http://127.0.0.1", `http://localhost:${port}`,
+    `http://user@127.0.0.1:${port}`, local + "?query", local + "#fragment", local + "/../other"]) {
+    const rejected = await check(url);
+    assert.equal(rejected.code, 1);
+    assert.match(rejected.stderr, /Invalid monitoring URL/);
+    assert.equal(rejected.stdout, "");
+  }
+  const result = await check(`https://127.0.0.1:${port}/proxy/ydb`);
+  assert.equal(result.code, 1, "TLS must reject a plaintext listener");
+  assert.equal(result.stdout, "");
+  assert.deepEqual(requests, [], "no fallback to HTTP");
+});
+
+test("slow headers cannot extend the anonymous viewer deadline", async (t) => {
+  const probe = await anonymousProbe();
+  const input = probe.replace("signal.alarm(10)", "signal.alarm(1)");
+  assert.notEqual(input, probe);
+  let chunks = 0;
+  const server = createServer((req) => {
+    const socket = req.socket;
+    socket.write("HTTP/1.1 401 Unauthorized\r\nX-Slow: ");
+    const timer = setInterval(() => {
+      if (++chunks === 30) socket.end("\r\nContent-Length: 0\r\n\r\n");
+      else socket.write("a");
+    }, 100);
+    socket.once("close", () => clearInterval(timer));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const result = await run("python3", ["-I", "-", `http://127.0.0.1:${server.address().port}`], { input });
+  assert.ok(chunks > 0 && chunks < 30);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /Viewer check timed out/);
+  assert.equal(result.stdout, "");
 });
 
 async function credentialExamples() {
@@ -316,8 +421,10 @@ test("parallel container invocations have distinct credential directories", asyn
 
 test("complete host pipelines pass credentials through stdin and stop on reader failure", async (t) => {
   for (const example of await credentialExamples()) {
+    const helper = example.source.includes("tools dump") || example.source.includes("tools restore");
+    const imageFailures = helper ? ["missing-image", "wrong-platform"] : [];
     const invalidBackups = example.source.includes("tools restore") ? ["incomplete", "linked-backup"] : [];
-    for (const readFailure of ["", "empty", "partial", "wide", "symlink", ...invalidBackups]) {
+    for (const readFailure of ["", ...imageFailures, "empty", "partial", "wide", "symlink", ...invalidBackups]) {
       const fixture = await shellFixture(t);
       await writeFile(join(fixture.root, "input.password"), password + "\n", { mode: 0o600 });
       await mkdir(join(fixture.root, "dumps"), { mode: 0o700 });
@@ -344,6 +451,14 @@ function cat() {
 }
 function docker() {
   python3 "$FIXTURE_ROOT/record-args.py" docker "$@"
+  if [ "$1 $2" = "image inspect" ]; then
+    case "$FIXTURE_READ_FAILURE" in
+      missing-image) return 1 ;;
+      wrong-platform) printf 'linux/arm64 sha256:%064d\\n' 0 ;;
+      *) printf 'linux/amd64 sha256:%064d\\n' 0 ;;
+    esac
+    return
+  fi
   if [ "$1" = "inspect" ]; then printf "{}"; return; fi
   bash --noprofile --norc -c "$FIXTURE_PREFIX\${!#}"
 }
@@ -365,15 +480,27 @@ function docker() {
       await assertCredentialContract(fixture.root, result, observations);
       const calls = await records(fixture.root, "argv.jsonl");
       assert.equal(calls.some(([command]) => command === "sudo"), false);
-      assert.equal(calls.some(([command]) => command === "cat"), !["wide", "symlink"].includes(readFailure));
+      assert.equal(calls.some(([command]) => command === "cat"), !["wide", "symlink", ...imageFailures].includes(readFailure));
       const docker = calls.filter(([command]) => command === "docker");
+      let image;
+      if (helper) {
+        const inspection = docker.shift();
+        assert.deepEqual(inspection, calls[0], "check the image before reading credentials");
+        assert.deepEqual(inspection.slice(1, 3), ["image", "inspect"]);
+        image = inspection.at(-1);
+        assert.match(image, /^ghcr\.io\/ydb-platform\/local-ydb@sha256:[a-f0-9]{64}$/);
+      }
       assert.equal(docker.length, readFailure ? 0 : 1);
       if (!readFailure) {
         const [args] = docker;
         assert.ok(args.includes("--user"));
         assert.equal(args[args.indexOf("--user") + 1], `${process.getuid()}:${process.getgid()}`);
-        if (args[1] === "run") {
+        if (helper) {
+          assert.deepEqual(args.slice(1, 3), ["container", "run"]);
           assert.ok(args.includes("--read-only") && args.includes("--cap-drop=ALL"));
+          assert.ok(args.includes("--security-opt=no-new-privileges"));
+          assert.ok(args.includes("--pull=never") && args.includes("--platform=linux/amd64"));
+          assert.equal(args[args.indexOf("-c") - 1], image);
           const mount = args[args.indexOf("--mount") + 1];
           assert.ok(mount.startsWith(`type=bind,src=${fixture.root}/dumps/`));
           const restore = example.source.includes("tools restore");
@@ -425,4 +552,10 @@ test("skill entrypoint uses the origin login contract from the verification refe
   assert.match(skill, /resolve `\/login` from the origin/);
   assert.match(skill, /preserve any configured path prefix for viewer requests/);
   assert.match(skill, /references\/verification\.md/);
+});
+
+test("live diagnosis starts with individual CLI checks that need no viewer session", async () => {
+  const verification = await reference("verification.md");
+  const examples = verification.split("\n").filter((line) => line.startsWith("{")).map((line) => JSON.parse(line));
+  assert.deepEqual(examples.map(({ tool }) => tool), ["local_ydb_database_status", "local_ydb_healthcheck"]);
 });

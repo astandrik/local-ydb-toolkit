@@ -71,6 +71,25 @@ just like the corresponding tool argument.
 
 Mutating tools remain plan-only unless called with `confirm: true`.
 
+### Viewer redirects
+
+For authenticated viewer checks, verify the installed MCP version. The
+client in this source tree requires HTTPS for viewer login except on
+`127.0.0.1` or `::1` on the target host. It rejects login redirects.
+For an SSH profile, loopback is on the SSH host. A viewer JSON read can
+follow one HTTP 307 to a numeric node on the same origin with the same
+endpoint and query. The 8 MiB limit applies to each viewer JSON response.
+The published `@astandrik/local-ydb-mcp@0.21.0` predates these checks.
+Installing the standalone skill does not update the MCP client.
+For older or unverified clients, use the [manual viewer check](https://github.com/astandrik/local-ydb-toolkit/blob/main/skills/local-ydb/references/verification.md#tenant-and-node-state)
+with an approved monitoring URL.
+
+Node checks are also part of `local_ydb_status_report`. Selecting
+`nodeIds` in `local_ydb_remove_dynamic_nodes` can query the viewer even
+during planning. Confirmed bootstrap, restart, node changes, auth hardening
+and rebuilds can run node checks internally. Verify the client before using
+real credentials in any of these paths.
+
 <!-- BEGIN GENERATED MCP TOOLS -->
 ## Tools
 

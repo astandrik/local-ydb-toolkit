@@ -382,28 +382,30 @@ export class LocalYdbApiClient {
   }
 
   async viewerGet(pathAndQuery: string, authenticated = false): Promise<{ status: "ok" | "error"; data?: unknown; error?: string }> {
-    const url = `${this.profile.monitoringBaseUrl}${pathAndQuery}`;
-    const result = await this.run(authenticated && this.profile.rootPasswordFile
-      ? authenticatedCurlJson(url, this.profile.monitoringBaseUrl, this.profile.rootUser, this.profile.rootPasswordFile)
-      : bash(`curl -fsSL -L ${shellQuote(url)}`, { allowFailure: true, description: "Fetch YDB viewer JSON" }));
-    if (!result.ok) {
-      return { status: "error", error: result.stderr || result.stdout };
+    const spec = viewerJsonCommand(this.profile, pathAndQuery, authenticated);
+    if (!spec) {
+      return { status: "error", error: "Invalid YDB viewer URL. Login requires HTTPS or HTTP on 127.0.0.1 or ::1." };
+    }
+    const result = await this.run(spec);
+    if (!result.ok || result.timedOut) {
+      return { status: "error", error: "YDB viewer request failed. Check the endpoint, credentials and redirect target." };
     }
     try {
       return { status: "ok", data: JSON.parse(result.stdout) };
-    } catch (error) {
-      return { status: "error", error: error instanceof Error ? error.message : String(error) };
+    } catch {
+      return { status: "error", error: "YDB viewer returned invalid JSON." };
     }
   }
 
   async viewerStatus(pathAndQuery: string): Promise<number | null> {
-    const url = `${this.profile.monitoringBaseUrl}${pathAndQuery}`;
-    const result = await this.run(bash(`tmp=$(mktemp); code=$(curl -sS -o "$tmp" -w '%{http_code}' ${shellQuote(url)} || true); rm -f "$tmp"; printf '%s' "$code"`, {
+    const url = viewerUrl(this.profile, pathAndQuery);
+    if (!url) return null;
+    const result = await this.run(bash(`curl -q --globoff --noproxy '*' --max-time 10 -sS -o /dev/null -w '%{http_code}' ${shellQuote(url.href)}`, {
       allowFailure: true,
       description: "Fetch YDB viewer HTTP status"
     }));
-    const code = Number(result.stdout.trim());
-    return Number.isFinite(code) ? code : null;
+    const code = result.stdout.trim();
+    return result.ok && !result.timedOut && /^[1-5][0-9]{2}$/.test(code) ? Number(code) : null;
   }
 }
 
@@ -413,20 +415,68 @@ function assertDockerCommandSucceeded(result: CommandResult, operation: string):
   }
 }
 
-function authenticatedCurlJson(url: string, monitoringBaseUrl: string, user: string, passwordFile: string): CommandSpec {
-  const loginUrl = new URL("/login", monitoringBaseUrl).toString();
-  return bash([
+function viewerUrl(profile: ResolvedLocalYdbProfile, pathAndQuery: string): URL | undefined {
+  const base = new URL(profile.monitoringBaseUrl);
+  if (!["http:", "https:"].includes(base.protocol) || base.username || base.password || /[?#]/.test(base.href) ||
+      !/^\/viewer\/json\/[a-zA-Z0-9_-]+(?:\?[^#\s\\]*)?$/.test(pathAndQuery)) {
+    return undefined;
+  }
+  return new URL(base.href.replace(/\/+$/, "") + pathAndQuery);
+}
+
+function viewerJsonCommand(profile: ResolvedLocalYdbProfile, pathAndQuery: string, authenticated: boolean): CommandSpec | undefined {
+  const url = viewerUrl(profile, pathAndQuery);
+  if (!url) return undefined;
+  const passwordFile = authenticated ? profile.rootPasswordFile : undefined;
+  if (passwordFile && url.protocol === "http:" && !["127.0.0.1", "[::1]"].includes(url.hostname)) {
+    return undefined;
+  }
+  const script = [
     "set -euo pipefail",
-    "cookie=$(mktemp)",
-    "trap 'rm -f \"$cookie\"' EXIT",
-    `pass=$(cat ${shellQuote(passwordFile)})`,
-    `user=${shellQuote(user)}`,
-    "data=$(printf '{\"user\":\"%s\",\"password\":\"%s\"}' \"$user\" \"$pass\")",
-    `curl -fsS -c "$cookie" -H 'Content-Type: application/json' -X POST --data "$data" ${shellQuote(loginUrl)} >/dev/null`,
-    `curl -fsSL -b "$cookie" -L ${shellQuote(url)}`
-  ].join("\n"), {
+    "umask 077",
+    // Limit files at write time even on curl versions that trust Content-Length.
+    "ulimit -c 0 && ulimit -f 8192 || exit 1",
+    "dir=$(mktemp -d) || exit 1",
+    "trap 'rm -f -- \"$dir/session\" \"$dir/body\"; rmdir -- \"$dir\"' EXIT",
+    "fetch() { curl -q --globoff --noproxy '*' --retry 0 --max-time 9 --max-filesize 8388608 -fsS \"$@\"; }",
+  ];
+  if (passwordFile) {
+    // Encode on the selected host. Only the file path, never its contents, crosses SSH.
+    const encodeLogin = [
+      "raw = STDIN.read(65537).to_s.force_encoding(Encoding::UTF_8)",
+      "abort if raw.bytesize > 65536 || !raw.valid_encoding? || raw.chomp.empty?",
+      "print JSON.generate(user: ARGV.fetch(0), password: raw.chomp)",
+    ].join("; ");
+    script.push(
+      `payload=$(ruby -rjson -e ${shellQuote(encodeLogin)} -- ${shellQuote(profile.rootUser)} < ${shellQuote(passwordFile)}) || exit 1`,
+      `login=$(printf '%s' "$payload" | fetch -c "$dir/session" -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary @- ${shellQuote(url.origin + "/login")}) || exit 1`,
+      "unset payload",
+      "[[ $login == 200 ]] || exit 1",
+      "awk -F '\\t' 'NF == 7 && length($6) && length($7) { found = 1 } END { exit !found }' \"$dir/session\"",
+    );
+  }
+  // YDB forwards one GET to /node/<id> plus the original URI. Build the only
+  // permitted follow-up from the trusted origin and query, never from Location.
+  script.push(
+    `read_viewer() { fetch ${passwordFile ? '-b "$dir/session" ' : ""}-o "$dir/body" -w '%{http_code}:%{redirect_url}' "$1"; }`,
+    `result=$(read_viewer ${shellQuote(url.href)}) || exit 1`,
+    "if [[ $result == 307:* ]]; then",
+    `  prefix=${shellQuote(url.origin + "/node/")}`,
+    '  location=${result#307:}',
+    '  node=${location#"$prefix"}',
+    '  node=${node%%/*}',
+    '  [[ $node =~ ^[0-9]+$ ]] || exit 1',
+    `  expected="$prefix$node"${shellQuote(pathAndQuery.split("?")[0] + url.search)}`,
+    '  [[ "$location" == "$expected" ]] || exit 1',
+    '  result=$(read_viewer "$expected") || exit 1',
+    "fi",
+    '[[ "$result" == "200:" ]] || exit 1',
+    '[[ $(wc -c < "$dir/body") -le 8388608 ]] || exit 1',
+    'cat -- "$dir/body"',
+  );
+  return bash(script.join("\n"), {
     allowFailure: true,
-    description: "Fetch authenticated YDB viewer JSON",
-    redactions: [passwordFile]
+    description: passwordFile ? "Fetch authenticated YDB viewer JSON" : "Fetch YDB viewer JSON",
+    redactions: passwordFile ? [passwordFile] : [],
   });
 }

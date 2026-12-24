@@ -48,7 +48,7 @@ export async function bootstrap(ctx: ToolkitContext, options: MutatingOptions = 
   ];
   const finalSpecs = [
     waitForYdbCli(ctx.profile, ["scheme", "ls", ctx.profile.tenantPath], ctx.profile.tenantPath, "Wait for tenant metadata"),
-    bash(`curl -fsSL ${shellQuote(`${ctx.profile.monitoringBaseUrl}/viewer/json/capabilities?database=${encodeURIComponent(ctx.profile.tenantPath)}`)} >/dev/null || true`, { allowFailure: true, description: "Verify viewer capabilities endpoint" })
+    bash(`curl -q --globoff --noproxy '*' --proto '=http,https' --max-time 10 -fsS ${shellQuote(`${ctx.profile.monitoringBaseUrl}/viewer/json/capabilities?database=${encodeURIComponent(ctx.profile.tenantPath)}`)} >/dev/null || true`, { allowFailure: true, description: "Verify viewer capabilities endpoint" })
   ];
   const nodeSpecs = plans.flatMap((plan) => dynamicNodeStartSpecs(ctx.profile, plan, "recreate"));
   const specs = [...baseSpecs, ...nodeSpecs, ...finalSpecs];
@@ -97,7 +97,7 @@ export async function bootstrapRootDatabase(ctx: ToolkitContext, options: Mutati
     bash(commandForStaticEnsureRun(ctx.profile, { enableGraphShard: false }), { timeoutMs: 60_000, description: "Start static local-ydb node" }),
     bash("sleep 5", { description: "Wait briefly for static node startup" }),
     waitForYdbRootCli(ctx.profile, ["scheme", "ls", ctx.profile.rootDatabase], "Wait for root database metadata"),
-    bash(`curl -fsSL ${shellQuote(`${ctx.profile.monitoringBaseUrl}/viewer/json/tenants?database=${encodeURIComponent(ctx.profile.rootDatabase)}`)} >/dev/null || true`, { allowFailure: true, description: "Verify viewer tenants endpoint" })
+    bash(`curl -q --globoff --noproxy '*' --proto '=http,https' --max-time 10 -fsS ${shellQuote(`${ctx.profile.monitoringBaseUrl}/viewer/json/tenants?database=${encodeURIComponent(ctx.profile.rootDatabase)}`)} >/dev/null || true`, { allowFailure: true, description: "Verify viewer tenants endpoint" })
   ];
   return runMutating(ctx, {
     summary: `Bootstrap local-ydb root database ${ctx.profile.rootDatabase}.`,

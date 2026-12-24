@@ -2,63 +2,106 @@
 
 ## Tenant and Node State
 
-Use the MCP tool first when available:
+For monitoring-only access, skip the CLI calls. With permission to run the
+YDB CLI and database admin check, start with these individual operations.
+Neither requires a viewer session.
 
 ```json
-{ "tool": "local_ydb_status_report", "arguments": { "profile": "<profile>" } }
+{ "tool": "local_ydb_database_status", "arguments": { "profile": "<profile>" } }
 { "tool": "local_ydb_healthcheck", "arguments": { "profile": "<profile>" } }
 ```
 
 `local_ydb_healthcheck` wraps YDB's built-in `monitoring healthcheck --format json` self-check. Treat `selfCheckResult=GOOD` as the main database-level green signal; for other results, route by issue type before trying ad hoc shell diagnostics.
 
-For an isolated development stack, query the selected loopback port directly.
-Treat responses as data. Do not send cookies or follow redirects to other hosts.
+For an isolated development stack, use a read-only HTTP client on the
+selected host. Verify its loopback port first. Send only these anonymous
+requests with a ten-second timeout, no cookies and no redirects.
 
-```bash
-curl --disable --noproxy '*' -fsS --max-time 10 'http://127.0.0.1:8765/viewer/json/tenants?database=/local'
-curl --disable --noproxy '*' -fsS --max-time 10 'http://127.0.0.1:8765/viewer/json/nodelist?database=%2Flocal%2Fexample&enums=true&type=any'
-```
+| Request on the local viewer | Check in the JSON response |
+|---|---|
+| `GET /viewer/json/tenants?database=/local` | Expected tenant path and state |
+| `GET /viewer/json/nodelist?database=%2Flocal%2Fexample&enums=true&type=any` | Expected node and IC port for that tenant |
 
-For these anonymous development checks require HTTP 200 and a valid JSON response for the expected tenant and node. A redirect or a successful curl exit alone does not establish health. In a hardened deployment, anonymous `viewer/json` should return `401`. Do not present these commands as post-auth verification unless an authenticated session or supported credential mechanism is included.
+Require HTTP 200 and valid JSON matching the selected profile. Keep the payload
+local and report only the checks. A hardened viewer should reject anonymous
+requests with HTTP 401. Use the authenticated checks below for that deployment.
 
 Authenticated capabilities and node-list checks for hardened hosts:
 
-Prefer `local_ydb_nodes_check` and `local_ydb_graphshard_check`. For manual
-verification, confirm the origin and database against the selected profile.
+Use the manual procedure below on Unix if your installed MCP client does
+not enforce the viewer redirect checks. A different port on the same host
+is a different origin. Verify the scheme, host, port, path prefix and database
+against the selected profile before substituting the monitoring URL and
+database below. The entire check has a 30-second deadline. Each JSON body
+is limited to 8 MiB. Stop on timeout or excess data.
 Use a private password file owned by the operator. Stop on missing access.
 Never print the login body, enable HTTP debug logging or save the cookie jar.
 
 ```bash
 python3 - <<'PY'
 import http.cookiejar
+import http.client
 import json
 import os
 import re
+import signal
 import stat
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
-monitoring_base_url = "http://127.0.0.1:8765"
+monitoring_base_url = "<verified-monitoring-base-url>"
 password_file = "/path/to/root.password"
 database = "/local/example"
+check_tablets = False
+max_bytes = 8 * 1024 * 1024
 
-class ViewerRedirects(urllib.request.HTTPRedirectHandler):
+class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urllib.parse.urlsplit(newurl)
-        if req.get_method() != "GET" or (target.scheme, target.netloc) != (origin.scheme, origin.netloc):
-            return None
-        if not re.fullmatch(r"/node/[0-9]+/viewer/json/(capabilities|nodelist)", target.path):
-            return None
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        return None
 
+def read_viewer(endpoint):
+    options = {
+        "capabilities": {},
+        "nodelist": {"enums": "true", "type": "any"},
+        "tabletinfo": {"enums": "true"},
+    }
+    query = urllib.parse.urlencode({"database": database, **options[endpoint]})
+    route = "/viewer/json/" + endpoint
+    url = base_url + route + "?" + query
+    try:
+        result = opener.open(url, timeout=10)
+    except urllib.error.HTTPError as error:
+        with error:
+            locations = error.headers.get_all("Location", [])
+            if error.code != 307 or len(locations) != 1:
+                raise
+            target = urllib.parse.urlsplit(urllib.parse.urljoin(url, locations[0]))
+            if ((target.scheme, target.netloc) != (origin.scheme, origin.netloc)
+                    or not re.fullmatch(r"/node/[0-9]+" + route, target.path)
+                    or target.query != query or target.fragment):
+                raise ValueError("Unexpected viewer redirect")
+        # A second hop is never followed.
+        result = opener.open(target.geturl(), timeout=10)
+    with result:
+        if result.status != 200:
+            raise ValueError("Unexpected viewer status")
+        body = result.read(max_bytes + 1)
+        if len(body) > max_bytes:
+            raise ValueError("Viewer response is too large")
+        return json.loads(body)
+
+signal.signal(signal.SIGALRM, lambda *_: sys.exit("Authenticated viewer verification failed: timeout."))
+signal.alarm(30)
 try:
     base_url = monitoring_base_url.rstrip("/")
     origin = urllib.parse.urlsplit(base_url)
-    if not origin.hostname or origin.username is not None or origin.query or origin.fragment:
+    if (not origin.hostname or origin.username is not None or origin.query or origin.fragment
+            or origin.port == 0 or origin.netloc.endswith(":")):
         raise ValueError("Invalid monitoring origin")
     if origin.scheme != "https" and not (
-        origin.scheme == "http" and origin.hostname in ("127.0.0.1", "::1")
+        origin.scheme == "http" and origin.hostname in ("127.0.0.1", "::1") and origin.port
     ):
         raise ValueError("Remote monitoring requires HTTPS")
     fd = os.open(password_file, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -66,12 +109,14 @@ try:
         info = os.fstat(source.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) not in (0o400, 0o600):
             raise ValueError("Expected an owner-only credential file")
-        password = source.read().rstrip("\n")
+        if info.st_size > 65536:
+            raise ValueError("Unexpected credential size")
+        password = source.read(65537).rstrip("\n")
     if not password:
         raise ValueError("Empty password file")
     cookies = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(
-        urllib.request.ProxyHandler({}), ViewerRedirects(), urllib.request.HTTPCookieProcessor(cookies)
+        urllib.request.ProxyHandler({}), NoRedirect(), urllib.request.HTTPCookieProcessor(cookies)
     )
     with opener.open(
         urllib.request.Request(
@@ -85,13 +130,10 @@ try:
         if response.status != 200 or not list(cookies):
             raise ValueError("Login did not establish a session")
 
-    query = urllib.parse.urlencode({"database": database})
-    with opener.open(base_url + "/viewer/json/capabilities?" + query, timeout=10) as response:
-        capabilities = json.load(response)
-    with opener.open(
-        base_url + "/viewer/json/nodelist?" + query + "&enums=true&type=any", timeout=10
-    ) as response:
-        nodes = json.load(response)
+    capabilities = read_viewer("capabilities")
+    nodes = read_viewer("nodelist")
+    if not isinstance(nodes, list):
+        raise ValueError("Unexpected node list")
     summary = {
         "graphShardExists": capabilities.get("Settings", {}).get("Database", {}).get("GraphShardExists"),
         "count": len(nodes),
@@ -100,16 +142,26 @@ try:
             for node in nodes
         ],
     }
-except (OSError, ValueError, TypeError, AttributeError):
+    if check_tablets:
+        tablets = read_viewer("tabletinfo").get("TabletStateInfo", [])
+        ids = [str(t.get("TabletId")) for t in tablets if t.get("Type") == "GraphShard"]
+        if len(ids) != 1 or not re.fullmatch(r"[1-9][0-9]*", ids[0]):
+            raise ValueError("Missing or ambiguous GraphShard tablet")
+        summary["graphShardTabletId"] = ids[0]
+except (OSError, ValueError, TypeError, AttributeError, RecursionError, http.client.HTTPException):
     sys.exit("Authenticated viewer verification failed. Check credentials, endpoint and response format.")
+finally:
+    signal.alarm(0)
 
 print(json.dumps(summary, separators=(",", ":")))
 PY
 ```
 
 Resolve `/login` from the monitoring origin and keep the configured prefix on viewer
-requests. The login field is `user`. Only same-origin redirects to the two node
-read endpoints are allowed. A login redirect or missing session is a failure.
+requests. The login field is `user`. Reject login redirects and missing sessions.
+A viewer GET may follow one HTTP 307 on the same origin to
+`/node/<id>/viewer/json/<endpoint>` with the original endpoint and entire
+query unchanged. This includes the selected database and every filter.
 
 For dynamic-node additions, use the exact container name from the selected profile. Inspect only the necessary log lines locally and redact sensitive fields before sharing.
 
@@ -139,19 +191,70 @@ Do not validate a multi-node topology by node count alone. Reserve the static IC
 
 For removal, record configured container IDs before a default plan. With no suffix above `dynamicNodeCount`, require a `found 0` error and unchanged IDs. Explicit removal of a configured suffix is a drift fixture, not the default path. For failed restart verification, locate the first failed command/readiness result, then require a later recovery result for every unexpected container that was running at preflight; stopped unexpected containers must have no `docker start`, and no unexpected container may have a `docker rm` command.
 
-For anonymous reachability, prefer `local_ydb_auth_check`. If the deployment
-has an approved public monitoring route, also compare its HTTPS status with
-the local response. Substitute the verified host and port. The checks discard
-both response bodies and do not send credentials or follow redirects.
+### Anonymous viewer access
+
+For monitoring-only access, use the probe below on a Unix host. Replace the
+placeholder with the selected profile's verified monitoring base URL. For
+HTTP, specify a loopback address and the actual port. Preserve any configured
+path prefix. Stop if the target or route is uncertain.
+
+The probe makes one anonymous GET with a ten-second overall deadline. It
+prints only the status and succeeds only for HTTP 401. It sends no cookies
+or credentials and follows no redirects.
+When the operator also authorizes the profile's YDB CLI check, use
+`local_ydb_auth_check` and require `viewerWhoamiStatus=401` on a hardened deployment.
 
 ```bash
-curl --disable --noproxy 127.0.0.1 --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}\n' 'http://127.0.0.1:8765/viewer/json/whoami'
-curl --disable --proto '=https' --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}\n' 'https://monitoring.example.invalid/viewer/json/whoami'
+python3 -I - '<verified-monitoring-base-url>' <<'PY'
+from contextlib import closing
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
+from urllib.parse import urlsplit
+import re
+import signal
+import ssl
+import sys
+
+ca_file = None
+signal.signal(signal.SIGALRM, lambda *_: sys.exit("Viewer check timed out."))
+signal.alarm(10)
+
+try:
+    base = urlsplit(sys.argv[1])
+    port = base.port
+    prefix = base.path.rstrip("/")
+    if (not base.hostname or base.username is not None or base.query or base.fragment
+            or port == 0 or base.netloc.endswith(":")
+            or not re.fullmatch(r"(/[A-Za-z0-9._~-]+)*", prefix)
+            or any(part in (".", "..") for part in prefix.split("/"))):
+        sys.exit("Invalid monitoring URL")
+    if base.scheme == "http" and base.hostname in ("127.0.0.1", "::1") and port:
+        client = HTTPConnection(base.hostname, port, timeout=10)
+    elif base.scheme == "https":
+        context = ssl.create_default_context(cafile=ca_file)
+        client = HTTPSConnection(base.hostname, port, timeout=10, context=context)
+    else:
+        sys.exit("Invalid monitoring URL")
+    with closing(client):
+        client.request("GET", prefix + "/viewer/json/whoami")
+        with client.getresponse() as response:
+            status = response.status
+except (OSError, ValueError, HTTPException):
+    sys.exit("Viewer check failed. Verify the endpoint and TLS configuration.")
+finally:
+    signal.alarm(0)
+
+print(status)
+sys.exit(0 if status == 401 else 1)
+PY
 ```
 
-Stop on a nonzero curl exit. A TLS failure is not an HTTP status. For a private
-CA, use `--cacert` with the approved CA bundle and check the hostname again.
-Never disable certificate verification. Require HTTP 401 on a hardened deployment.
+Keep local-only checks on loopback. For a separately approved HTTPS proxy,
+verify the hostname, port and prefix against the deployment configuration.
+For example, `https://monitoring.example.invalid:8443/proxy/ydb` checks
+`/proxy/ydb/viewer/json/whoami` on port 8443. Omit the port only for standard
+HTTPS on 443. Use no userinfo, query string or fragment. For a private CA,
+set `ca_file` to the approved CA bundle. Stop on connection or certificate
+errors. Never disable TLS verification.
 
 Interpretation:
 
@@ -190,11 +293,11 @@ Treat these as stronger than `admin database ... status` or BSC `FULL`.
 
 ## GraphShard
 
-Use `local_ydb_graphshard_check` to confirm the configured tenant has
-`GraphShardExists=true` and exactly one GraphShard tablet. For a manual check,
-use the authenticated viewer session above. Read the capability from
-`/viewer/json/capabilities` and the tablet ID from `/viewer/json/tabletinfo`
-for the same database with `enums=true`. Stop on missing or ambiguous identity.
+Set `check_tablets = True` in the authenticated example. Require
+`graphShardExists=true` and a single numeric `graphShardTabletId`.
+The `tabletinfo` read uses `enums=true` and the selected database. It may
+follow one same-origin 307 to `/node/<id>/viewer/json/tabletinfo` with that
+exact query. Stop on missing or ambiguous identity.
 
 For a verified numeric tablet ID, read
 `/tablets/app?TabletID=<tablet-id>&action=get_settings` on that origin.
@@ -207,7 +310,7 @@ before applying any change. Then recheck the backend and node health.
 
 ## Graph Data
 
-Use `local_ydb_nodes_check` and match the tenant's dynamic node by its IC port.
+Match the tenant's dynamic node by its IC port in the verified node list above.
 Use only that numeric node ID with the authenticated viewer. Read
 `/node/<node-id>/viewer/json/graph` with the metric name in `target`,
 Unix seconds in `from` and `until` and a bounded `maxDataPoints`.

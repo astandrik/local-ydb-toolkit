@@ -79,7 +79,8 @@ To check a token's SID, run the following only on an approved local Docker
 host. Use an operator-owned password file (mode 0400 or 0600) in a private
 directory. Use a non-root OS account with access to this container. If the
 credential or the container is inaccessible, ask its owner to run this check.
-Do not elevate privileges, copy secrets from another account or enable tracing.
+Keep the same host identity and permissions. Never copy secrets from another
+account or enable tracing.
 The database user `root` is distinct from the host account.
 
 ```bash
