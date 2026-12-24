@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.0](https://github.com/astandrik/local-ydb-toolkit/compare/mcp-server-v0.20.0...mcp-server-v0.21.0) (2026-12-24)
+
+
+### Features
+
+* **mcp-server:** support VDisk compaction over SSH on private Docker networks ([#202](https://github.com/astandrik/local-ydb-toolkit/issues/202)) ([d709903](https://github.com/astandrik/local-ydb-toolkit/commit/d7099038a149dfcf302534f32d518f92d178753e))
+
 ## [0.20.0](https://github.com/astandrik/local-ydb-toolkit/compare/mcp-server-v0.19.1...mcp-server-v0.20.0) (2026-12-23)
 
 
