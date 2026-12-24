@@ -82,7 +82,7 @@ agy plugin import gemini
 
 The migration utility searches the legacy Gemini extension directories, so its reported results can include other installed extensions as well.
 
-The repository is not listed in the Gemini extension gallery until the owner adds the `gemini-cli-extension` GitHub topic and the daily crawler accepts the manifest. Direct installation and local validation do not imply gallery publication.
+The [Gemini CLI extension gallery](https://geminicli.com/extensions/?name=local-ydb-toolkit) lists `@astandrik/local-ydb-toolkit`.
 
 ## Codex Skill Quick Start
 
@@ -103,6 +103,26 @@ SKILLS_DIR="${CODEX_HOME:-$HOME/.codex}/skills"
 mkdir -p "$SKILLS_DIR"
 cp -R skills/local-ydb "$SKILLS_DIR/local-ydb"
 ```
+
+## ClawHub skill
+
+[Local YDB Toolkit on ClawHub](https://clawhub.ai/astandrik/skills/local-ydb) distributes
+the standalone `local-ydb` skill under MIT-0. It has its own version and does not
+install the npm MCP server. Review the [security audit](https://clawhub.ai/astandrik/skills/local-ydb/security-audit)
+before installation. Version 1.0.4 was flagged for review, including a TLS check
+that skips certificate verification and a restore example that needs an isolated target.
+
+With the [ClawHub CLI](https://docs.openclaw.ai/clawhub/cli), verify the current
+release before installing it. A failed verification stops this command.
+
+```bash
+clawhub skill verify @astandrik/local-ydb --tag latest && clawhub install @astandrik/local-ydb
+```
+
+The [ClawHub workflow](.github/workflows/publish-clawhub.yml) publishes changed
+files from `skills/local-ydb/` on pushes to `main`. It skips identical content
+and lets ClawHub choose the next patch version. Manual runs default to a dry run.
+The `clawhub` environment restricts its `CLAWHUB_TOKEN` secret to `main`.
 
 ## Use in GitHub Actions CI
 
