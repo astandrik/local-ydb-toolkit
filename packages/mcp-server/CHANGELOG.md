@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.21.1](https://github.com/astandrik/local-ydb-toolkit/compare/mcp-server-v0.21.0...mcp-server-v0.21.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* constrain YDB viewer redirects and harden skill verification ([#208](https://github.com/astandrik/local-ydb-toolkit/issues/208)) ([1161226](https://github.com/astandrik/local-ydb-toolkit/commit/1161226d9a2d85f8d5d310153855a3fdc9f51678))
+* **core:** reject viewer port zero before any command ([#211](https://github.com/astandrik/local-ydb-toolkit/issues/211)) ([9c55780](https://github.com/astandrik/local-ydb-toolkit/commit/9c557802bcc00bfcea65ea2a4fb6b4b5e03951a8))
+* **core:** verify YDB sessions and preflight node changes ([#210](https://github.com/astandrik/local-ydb-toolkit/issues/210)) ([191b68e](https://github.com/astandrik/local-ydb-toolkit/commit/191b68ee531a469ea6e0f10200a70cede0522155))
+
 ## [0.21.0](https://github.com/astandrik/local-ydb-toolkit/compare/mcp-server-v0.20.0...mcp-server-v0.21.0) (2026-12-24)
 
 
